@@ -7,6 +7,7 @@
 const VISION_BUNDLE_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs';
 const WASM_BASE_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm';
 const FACE_MODEL_URL = 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
+const SEGMENTER_MODEL_URL = 'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/latest/selfie_segmenter.tflite';
 
 // Canonical MediaPipe Face Mesh landmark contour indices
 export const FACE_OVAL = [10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378, 400, 377, 152, 148, 176, 149, 150, 136, 172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109];
@@ -18,6 +19,16 @@ export const LIPS = [61, 185, 40, 39, 37, 0, 267, 269, 270, 409, 291, 375, 321, 
 
 let landmarkerInstance = null;
 let landmarkerPromise = null;
+let segmenterInstance = null;
+let segmenterPromise = null;
+let cachedVisionModule = null;
+
+async function loadVisionModule() {
+  if (!cachedVisionModule) {
+    cachedVisionModule = await import(VISION_BUNDLE_URL);
+  }
+  return cachedVisionModule;
+}
 
 /**
  * Lazily initialize the MediaPipe FaceLandmarker singleton.
@@ -27,7 +38,7 @@ export async function initFaceLandmarker() {
   if (landmarkerPromise) return landmarkerPromise;
 
   landmarkerPromise = (async () => {
-    const vision = await import(VISION_BUNDLE_URL);
+    const vision = await loadVisionModule();
     const { FilesetResolver, FaceLandmarker } = vision;
     const fileset = await FilesetResolver.forVisionTasks(WASM_BASE_URL);
 
@@ -63,6 +74,190 @@ export async function initFaceLandmarker() {
     landmarkerPromise = null;
     throw err;
   }
+}
+
+/**
+ * Lazily initialize the MediaPipe ImageSegmenter (Selfie Segmenter) singleton.
+ */
+export async function initImageSegmenter() {
+  if (segmenterInstance) return segmenterInstance;
+  if (segmenterPromise) return segmenterPromise;
+
+  segmenterPromise = (async () => {
+    const vision = await loadVisionModule();
+    const { FilesetResolver, ImageSegmenter } = vision;
+    const fileset = await FilesetResolver.forVisionTasks(WASM_BASE_URL);
+
+    try {
+      segmenterInstance = await ImageSegmenter.createFromOptions(fileset, {
+        baseOptions: {
+          modelAssetPath: SEGMENTER_MODEL_URL,
+          delegate: 'GPU'
+        },
+        runningMode: 'IMAGE',
+        outputCategoryMask: false,
+        outputConfidenceMasks: true
+      });
+    } catch {
+      segmenterInstance = await ImageSegmenter.createFromOptions(fileset, {
+        baseOptions: {
+          modelAssetPath: SEGMENTER_MODEL_URL,
+          delegate: 'CPU'
+        },
+        runningMode: 'IMAGE',
+        outputCategoryMask: false,
+        outputConfidenceMasks: true
+      });
+    }
+    return segmenterInstance;
+  })();
+
+  try {
+    return await segmenterPromise;
+  } catch (err) {
+    segmenterPromise = null;
+    throw err;
+  }
+}
+
+function smoothstep(edge0, edge1, x) {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * Segment the person foreground from the background.
+ * Returns an offscreen HTMLCanvasElement alpha mask (or null on error).
+ */
+export async function segmentPerson(canvas, faces = []) {
+  if (!canvas || canvas.width === 0 || canvas.height === 0) return null;
+  let result = null;
+  try {
+    const segmenter = await initImageSegmenter();
+    result = segmenter.segment(canvas);
+    const masks = result?.confidenceMasks;
+    if (!masks || masks.length === 0) return null;
+
+    // Selfie segmenter: index 1 is person when 2 masks exist; otherwise index 0
+    const maskObj = masks.length >= 2 ? masks[1] : masks[0];
+    const mw = maskObj.width;
+    const mh = maskObj.height;
+    const raw = maskObj.getAsFloat32Array();
+    if (!raw || raw.length === 0) return null;
+
+    // Auto-verify polarity using detected nose tip (landmark #1)
+    let invert = false;
+    if (faces && faces.length > 0 && faces[0]?.[1]) {
+      const nose = faces[0][1];
+      const nx = Math.max(0, Math.min(mw - 1, Math.round(nose.x * (mw - 1))));
+      const ny = Math.max(0, Math.min(mh - 1, Math.round(nose.y * (mh - 1))));
+      const val = raw[ny * mw + nx];
+      if (val < 0.5) invert = true;
+    }
+
+    const maskCanvas = document.createElement('canvas');
+    maskCanvas.width = mw;
+    maskCanvas.height = mh;
+    const mctx = maskCanvas.getContext('2d');
+    const imgData = mctx.createImageData(mw, mh);
+    const d = imgData.data;
+
+    for (let i = 0; i < mw * mh; i += 1) {
+      const p = invert ? (1 - raw[i]) : raw[i];
+      const alpha = Math.round(smoothstep(0.25, 0.75, p) * 255);
+      const o = i * 4;
+      d[o] = 255;
+      d[o + 1] = 255;
+      d[o + 2] = 255;
+      d[o + 3] = alpha;
+    }
+    mctx.putImageData(imgData, 0, 0);
+    return maskCanvas;
+  } catch (err) {
+    console.warn('MediaPipe Selfie Segmenter failed:', err);
+    return null;
+  } finally {
+    if (result?.confidenceMasks) {
+      result.confidenceMasks.forEach((m) => {
+        try { m.close(); } catch { /* ignore */ }
+      });
+    }
+  }
+}
+
+/**
+ * Build a clean unwarped background canvas with smooth inward edge infill
+ * so slimming/lifting the face never leaves ghosting or stretches straight background lines.
+ */
+function buildCleanBackgroundCanvas(sourceCanvas, personMaskCanvas, drawRect) {
+  const cw = sourceCanvas.width;
+  const ch = sourceCanvas.height;
+
+  // 1. Background-only canvas (punch out person mask with gentle feather)
+  const bgOnly = document.createElement('canvas');
+  bgOnly.width = cw;
+  bgOnly.height = ch;
+  const bctx = bgOnly.getContext('2d');
+  bctx.drawImage(sourceCanvas, 0, 0);
+
+  bctx.save();
+  bctx.globalCompositeOperation = 'destination-out';
+  bctx.filter = 'blur(2px)';
+  bctx.drawImage(personMaskCanvas, drawRect.x, drawRect.y, drawRect.w, drawRect.h);
+  bctx.restore();
+
+  // 2. Multi-pass inward infill on a compact offscreen buffer (~360px max)
+  const maxSmall = 360;
+  const scale = Math.min(1, maxSmall / Math.max(cw, ch));
+  const sw = Math.max(1, Math.round(cw * scale));
+  const sh = Math.max(1, Math.round(ch * scale));
+
+  const infill = document.createElement('canvas');
+  infill.width = sw;
+  infill.height = sh;
+  const ictx = infill.getContext('2d');
+  ictx.drawImage(bgOnly, 0, 0, sw, sh);
+
+  const scratch = document.createElement('canvas');
+  scratch.width = sw;
+  scratch.height = sh;
+  const sctx = scratch.getContext('2d');
+
+  [3, 7, 14, 24].forEach((radius) => {
+    sctx.clearRect(0, 0, sw, sh);
+    sctx.save();
+    sctx.filter = `blur(${radius}px)`;
+    sctx.drawImage(infill, 0, 0);
+    sctx.restore();
+
+    try {
+      const sd = sctx.getImageData(0, 0, sw, sh);
+      const data = sd.data;
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 3] > 8) {
+          data[i + 3] = 255;
+        }
+      }
+      sctx.putImageData(sd, 0, 0);
+    } catch {
+      // Ignore if tainted
+    }
+
+    // Keep previously known pixels crisp on top of newly filled hole
+    sctx.drawImage(infill, 0, 0);
+    ictx.clearRect(0, 0, sw, sh);
+    ictx.drawImage(scratch, 0, 0);
+  });
+
+  // 3. Composite untouched sharp background right on top of the infill
+  const cleanBg = document.createElement('canvas');
+  cleanBg.width = cw;
+  cleanBg.height = ch;
+  const cctx = cleanBg.getContext('2d');
+  cctx.drawImage(sourceCanvas, 0, 0); // safety fallback behind any unfilled deep interior
+  cctx.drawImage(infill, 0, 0, cw, ch);
+  cctx.drawImage(bgOnly, 0, 0);
+  return cleanBg;
 }
 
 /**
@@ -328,7 +523,7 @@ let glResources = null;
 function getWebGLResources() {
   if (glResources) return glResources;
   const glCanvas = document.createElement('canvas');
-  const gl = glCanvas.getContext('webgl', { premultipliedAlpha: false, preserveDrawingBuffer: true });
+  const gl = glCanvas.getContext('webgl', { premultipliedAlpha: true, preserveDrawingBuffer: true });
   if (!gl) return null;
 
   const compile = (type, src) => {
@@ -394,8 +589,10 @@ function distAspect(a, b, aspect) {
 
 /**
  * Apply GPU-accelerated WebGL local face warping (瘦臉, 拉皮緊緻, 大眼) onto `canvas`.
+ * When `protectBg && personMaskCanvas`, only the person foreground is warped and
+ * composited onto an untouched, edge-infilled background so straight lines never distort.
  */
-export function applyFaceWarpWebGL(canvas, faces, beauty, drawRect) {
+export function applyFaceWarpWebGL(canvas, faces, beauty, drawRect, personMaskCanvas = null, protectBg = true) {
   if (!faces || faces.length === 0) return;
   const slim = beauty.slim || 0;
   const lift = beauty.lift || 0;
@@ -461,16 +658,17 @@ export function applyFaceWarpWebGL(canvas, faces, beauty, drawRect) {
       });
     }
 
-    // 2. 瘦臉 (Jawline inward push toward centerline)
+    // 2. 瘦臉 (Jawline inward push — anchor shifted slightly inward for cleaner edge)
     if (slim > 0) {
       const jawIndices = [58, 172, 288, 397];
       const slimStrength = (slim / 100) * 0.13;
-      const radius = faceWidth * 0.36;
+      const radius = faceWidth * 0.32;
       jawIndices.forEach((idx) => {
         const pt = toCanvasUV(lm[idx]);
-        const dirX = centerLineX - pt.x;
+        const anchorX = pt.x + (centerLineX - pt.x) * 0.12;
+        const dirX = centerLineX - anchorX;
         const dirY = (chin.y - pt.y) * 0.18;
-        pushOp(pt.x, pt.y, radius, 0.0, dirX * slimStrength, dirY * slimStrength);
+        pushOp(anchorX, pt.y, radius, 0.0, dirX * slimStrength, dirY * slimStrength);
       });
     }
 
@@ -495,6 +693,25 @@ export function applyFaceWarpWebGL(canvas, faces, beauty, drawRect) {
 
   if (count === 0) return;
 
+  const useBgProtection = Boolean(protectBg && personMaskCanvas);
+  let sourceForGL = canvas;
+  let cleanBgCanvas = null;
+
+  if (useBgProtection) {
+    cleanBgCanvas = buildCleanBackgroundCanvas(canvas, personMaskCanvas, drawRect);
+
+    const fgCanvas = document.createElement('canvas');
+    fgCanvas.width = cw;
+    fgCanvas.height = ch;
+    const fctx = fgCanvas.getContext('2d');
+    fctx.drawImage(canvas, 0, 0);
+    fctx.save();
+    fctx.globalCompositeOperation = 'destination-in';
+    fctx.drawImage(personMaskCanvas, drawRect.x, drawRect.y, drawRect.w, drawRect.h);
+    fctx.restore();
+    sourceForGL = fgCanvas;
+  }
+
   const { gl, canvas: glCanvas, program, texture } = res;
   if (glCanvas.width !== cw || glCanvas.height !== ch) {
     glCanvas.width = cw;
@@ -503,10 +720,13 @@ export function applyFaceWarpWebGL(canvas, faces, beauty, drawRect) {
   }
 
   gl.useProgram(program);
+  gl.clearColor(0, 0, 0, 0);
+  gl.clear(gl.COLOR_BUFFER_BIT);
   gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, useBgProtection);
   gl.activeTexture(gl.TEXTURE0);
   gl.bindTexture(gl.TEXTURE_2D, texture);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, sourceForGL);
 
   gl.uniform1i(res.uTex, 0);
   gl.uniform1f(res.uAspect, aspect);
@@ -519,6 +739,9 @@ export function applyFaceWarpWebGL(canvas, faces, beauty, drawRect) {
   const ctx = canvas.getContext('2d');
   ctx.save();
   ctx.clearRect(0, 0, cw, ch);
+  if (useBgProtection && cleanBgCanvas) {
+    ctx.drawImage(cleanBgCanvas, 0, 0);
+  }
   ctx.drawImage(glCanvas, 0, 0);
   ctx.restore();
 }

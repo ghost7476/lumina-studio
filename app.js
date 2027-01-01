@@ -5,6 +5,7 @@
 
 import {
   detectFaces,
+  segmentPerson,
   applySkinMaskBeauty,
   applyFaceWarpWebGL,
   drawFaceLandmarksOverlay
@@ -29,14 +30,180 @@ const THEME_META_COLOR = {
   'warm-dark': '#1A1410'
 };
 
+const FILTER_CATEGORIES = [
+  { id: 'all', name: '全部' },
+  { id: 'portrait', name: '人像' },
+  { id: 'film', name: '底片' },
+  { id: 'cinema', name: '電影' },
+  { id: 'travel', name: '風景美食' }
+];
+
 const FILTERS = [
-  { id: 'none', name: '原圖', css: '', swatch: 'linear-gradient(135deg,#e8c9b5,#b9846d,#594036)' },
-  { id: 'warm-cream', name: '暖陽奶油', css: 'sepia(0.18) saturate(1.12) brightness(1.06) contrast(0.96)', swatch: 'linear-gradient(135deg,#fde4c8,#d99a77,#7c5442)' },
-  { id: 'japanese', name: '日系清新', css: 'brightness(1.08) contrast(0.9) saturate(0.92) hue-rotate(-6deg)', swatch: 'linear-gradient(135deg,#d9ebe7,#a3c7c0,#5a7875)' },
-  { id: 'soft-portrait', name: '柔光人像', css: 'brightness(1.06) contrast(0.92) saturate(1.06) sepia(0.08)', swatch: 'linear-gradient(135deg,#f8dfd6,#e2b0a2,#8b5e57)' },
-  { id: 'vintage', name: '復古膠片', css: 'sepia(0.42) contrast(1.08) brightness(0.97) saturate(0.88)', swatch: 'linear-gradient(135deg,#d8be98,#9c714c,#423225)' },
-  { id: 'mono', name: '黑白電影', css: 'grayscale(1) contrast(1.18) brightness(1.02)', swatch: 'linear-gradient(135deg,#e5e7eb,#737373,#171717)' },
-  { id: 'cool-city', name: '冷調城市', css: 'contrast(1.1) saturate(0.9) hue-rotate(14deg) brightness(0.99)', swatch: 'linear-gradient(135deg,#cbd5e1,#64748b,#1e293b)' }
+  { id: 'none', name: '原圖', category: 'all', css: '', swatch: 'linear-gradient(135deg,#e8c9b5,#b9846d,#594036)' },
+
+  // 人像與日常柔光 (portrait)
+  {
+    id: 'warm-cream', name: '暖陽奶油', category: 'portrait',
+    css: 'sepia(0.18) saturate(1.12) brightness(1.06) contrast(0.96)',
+    swatch: 'linear-gradient(135deg,#fde4c8,#d99a77,#7c5442)',
+    overlay: { tintColor: '#FFDDB8', tintMode: 'soft-light', tintAlpha: 0.24 }
+  },
+  {
+    id: 'soft-portrait', name: '柔光人像', category: 'portrait',
+    css: 'brightness(1.06) contrast(0.92) saturate(1.06) sepia(0.08)',
+    swatch: 'linear-gradient(135deg,#f8dfd6,#e2b0a2,#8b5e57)',
+    overlay: { tintColor: '#FFE5DC', tintMode: 'screen', tintAlpha: 0.14 }
+  },
+  {
+    id: 'peach-cream', name: '蜜桃奶油', category: 'portrait',
+    css: 'brightness(1.07) contrast(0.91) saturate(1.08) sepia(0.10) hue-rotate(-4deg)',
+    swatch: 'linear-gradient(135deg,#ffe2d4,#f2a794,#a8675c)',
+    overlay: { tintColor: '#FFC8B4', tintMode: 'soft-light', tintAlpha: 0.32, matte: { color: '#3A2824', alpha: 0.12 } }
+  },
+  {
+    id: 'milk-tea', name: '法式奶茶', category: 'portrait',
+    css: 'sepia(0.24) saturate(0.84) brightness(1.03) contrast(0.94)',
+    swatch: 'linear-gradient(135deg,#ead8c5,#bfa185,#765c47)',
+    overlay: { tintColor: '#D8B899', tintMode: 'soft-light', tintAlpha: 0.30, matte: { color: '#2F2620', alpha: 0.14 } }
+  },
+  {
+    id: 'sakura-glow', name: '初戀粉櫻', category: 'portrait',
+    css: 'brightness(1.09) contrast(0.93) saturate(1.05) hue-rotate(-10deg)',
+    swatch: 'linear-gradient(135deg,#ffe8f0,#f2b8cb,#9d6b7c)',
+    overlay: { splitGradient: ['#FFD1E1', '#FFF0F5'], tintMode: 'soft-light', tintAlpha: 0.36 }
+  },
+  {
+    id: 'morning-mist', name: '晨霧透白', category: 'portrait',
+    css: 'brightness(1.12) contrast(0.86) saturate(0.88)',
+    swatch: 'linear-gradient(135deg,#f6f7f9,#d9e1e8,#8a9aa8)',
+    overlay: { tintColor: '#EEF4FA', tintMode: 'screen', tintAlpha: 0.18, matte: { color: '#2B3238', alpha: 0.16 } }
+  },
+  {
+    id: 'clean-skin', name: '自然素顏', category: 'portrait',
+    css: 'brightness(1.05) contrast(1.02) saturate(1.04)',
+    swatch: 'linear-gradient(135deg,#fbf1eb,#e5c5b4,#9c7b6b)',
+    overlay: { tintColor: '#FFE8DC', tintMode: 'soft-light', tintAlpha: 0.16 }
+  },
+
+  // 日系與底片膠捲 (film)
+  {
+    id: 'japanese', name: '日系清新', category: 'film',
+    css: 'brightness(1.08) contrast(0.90) saturate(0.92) hue-rotate(-6deg)',
+    swatch: 'linear-gradient(135deg,#d9ebe7,#a3c7c0,#5a7875)',
+    overlay: { tintColor: '#C5E6DF', tintMode: 'soft-light', tintAlpha: 0.25 }
+  },
+  {
+    id: 'vintage', name: '復古膠片', category: 'film',
+    css: 'sepia(0.42) contrast(1.08) brightness(0.97) saturate(0.88)',
+    swatch: 'linear-gradient(135deg,#d8be98,#9c714c,#423225)',
+    overlay: { tintColor: '#C79B68', tintMode: 'soft-light', tintAlpha: 0.28, vignette: 0.26 }
+  },
+  {
+    id: 'fuji-classic', name: '富士青綠', category: 'film',
+    css: 'contrast(1.06) saturate(0.94) brightness(1.01) hue-rotate(-8deg)',
+    swatch: 'linear-gradient(135deg,#d6e7e0,#5d8c82,#223d3a)',
+    overlay: { splitGradient: ['#CFE8DF', '#1F5C58'], tintMode: 'soft-light', tintAlpha: 0.34, matte: { color: '#1E2D2B', alpha: 0.10 } }
+  },
+  {
+    id: 'kodak-gold', name: '柯達金黃', category: 'film',
+    css: 'sepia(0.28) saturate(1.18) brightness(1.04) contrast(1.06)',
+    swatch: 'linear-gradient(135deg,#fce39f,#d99a3e,#6e4318)',
+    overlay: { tintColor: '#FFCA6B', tintMode: 'soft-light', tintAlpha: 0.32, vignette: 0.16 }
+  },
+  {
+    id: 'polaroid-fade', name: '拍立得微褪', category: 'film',
+    css: 'contrast(0.86) brightness(1.04) saturate(0.82) sepia(0.20)',
+    swatch: 'linear-gradient(135deg,#ebe6d1,#9caea5,#4c4d44)',
+    overlay: { splitGradient: ['#F2E6BE', '#3A6B69'], tintMode: 'soft-light', tintAlpha: 0.28, matte: { color: '#333630', alpha: 0.24 }, vignette: 0.18 }
+  },
+  {
+    id: 'showa-retro', name: '昭和懷舊', category: 'film',
+    css: 'sepia(0.48) contrast(1.14) brightness(0.94) saturate(0.92)',
+    swatch: 'linear-gradient(135deg,#d4a97d,#8a5330,#382218)',
+    overlay: { tintColor: '#A96B3D', tintMode: 'overlay', tintAlpha: 0.22, matte: { color: '#291B14', alpha: 0.16 }, vignette: 0.40 }
+  },
+  {
+    id: 'hk-neon-90s', name: '港風夜色', category: 'film',
+    css: 'contrast(1.18) saturate(1.12) brightness(0.95) hue-rotate(-10deg)',
+    swatch: 'linear-gradient(135deg,#4ea89e,#8a3236,#18242b)',
+    overlay: { splitGradient: ['#28A096', '#9E2A2B'], tintMode: 'soft-light', tintAlpha: 0.44, vignette: 0.32 }
+  },
+
+  // 電影與氛圍感 (cinema)
+  {
+    id: 'mono', name: '黑白電影', category: 'cinema',
+    css: 'grayscale(1) contrast(1.18) brightness(1.02)',
+    swatch: 'linear-gradient(135deg,#e5e7eb,#737373,#171717)',
+    overlay: { vignette: 0.24 }
+  },
+  {
+    id: 'cool-city', name: '冷調城市', category: 'cinema',
+    css: 'contrast(1.10) saturate(0.90) hue-rotate(14deg) brightness(0.99)',
+    swatch: 'linear-gradient(135deg,#cbd5e1,#64748b,#1e293b)',
+    overlay: { tintColor: '#6D8DB8', tintMode: 'soft-light', tintAlpha: 0.22 }
+  },
+  {
+    id: 'teal-orange', name: '青橙電影', category: 'cinema',
+    css: 'contrast(1.16) saturate(1.18) brightness(0.98)',
+    swatch: 'linear-gradient(135deg,#f29c50,#2b8a91,#0e2d36)',
+    overlay: { splitGradient: ['#FF9A4D', '#0D7A8A'], tintMode: 'soft-light', tintAlpha: 0.48, vignette: 0.24 }
+  },
+  {
+    id: 'cyber-neon', name: '賽博霓虹', category: 'cinema',
+    css: 'contrast(1.22) saturate(1.42) brightness(0.96)',
+    swatch: 'linear-gradient(135deg,#ff4fd8,#4f7cff,#120e36)',
+    overlay: { splitGradient: ['#EC4899', '#2563EB'], tintMode: 'overlay', tintAlpha: 0.32, vignette: 0.30 }
+  },
+  {
+    id: 'nordic-matte', name: '北歐冷淡', category: 'cinema',
+    css: 'saturate(0.68) contrast(0.92) brightness(1.03)',
+    swatch: 'linear-gradient(135deg,#dde3e8,#8d9eab,#3f4d59)',
+    overlay: { tintColor: '#8CA3B5', tintMode: 'soft-light', tintAlpha: 0.28, matte: { color: '#262E36', alpha: 0.20 } }
+  },
+  {
+    id: 'morandi-soft', name: '莫蘭迪灰', category: 'cinema',
+    css: 'saturate(0.62) contrast(0.88) brightness(1.02) sepia(0.08)',
+    swatch: 'linear-gradient(135deg,#d8cec8,#9d918b,#5e5652)',
+    overlay: { tintColor: '#B5A8A0', tintMode: 'soft-light', tintAlpha: 0.26, matte: { color: '#332E2B', alpha: 0.22 } }
+  },
+  {
+    id: 'golden-hour', name: '日落餘暉', category: 'cinema',
+    css: 'sepia(0.24) saturate(1.26) brightness(1.03) contrast(1.05)',
+    swatch: 'linear-gradient(135deg,#ffcb7d,#e87a4a,#6b3124)',
+    overlay: { splitGradient: ['#FFB347', '#D95B43'], tintMode: 'soft-light', tintAlpha: 0.42, vignette: 0.18 }
+  },
+
+  // 風景、美食與藝術 (travel)
+  {
+    id: 'forest-moody', name: '森林森系', category: 'travel',
+    css: 'brightness(0.94) contrast(1.10) saturate(0.88) hue-rotate(-14deg)',
+    swatch: 'linear-gradient(135deg,#8ea382,#3c5e42,#1f2d22)',
+    overlay: { splitGradient: ['#6E8F64', '#2C3D28'], tintMode: 'soft-light', tintAlpha: 0.36, vignette: 0.28 }
+  },
+  {
+    id: 'ocean-breeze', name: '海島藍調', category: 'travel',
+    css: 'brightness(1.06) saturate(1.22) contrast(1.04) hue-rotate(8deg)',
+    swatch: 'linear-gradient(135deg,#7dd3fc,#0ea5e9,#d6c39c)',
+    overlay: { splitGradient: ['#38BDF8', '#E9D5A1'], tintMode: 'soft-light', tintAlpha: 0.30 }
+  },
+  {
+    id: 'foodie-vivid', name: '美食增色', category: 'travel',
+    css: 'brightness(1.05) contrast(1.08) saturate(1.32) sepia(0.10)',
+    swatch: 'linear-gradient(135deg,#ffd180,#e85d3f,#7a2e1d)',
+    overlay: { tintColor: '#FFAA66', tintMode: 'soft-light', tintAlpha: 0.24 }
+  },
+  {
+    id: 'silver-noir', name: '高反差銀鹽', category: 'travel',
+    css: 'grayscale(1) contrast(1.48) brightness(0.96)',
+    swatch: 'linear-gradient(135deg,#f5f5f5,#4a4a4a,#0a0a0a)',
+    overlay: { vignette: 0.38 }
+  },
+  {
+    id: 'sepia-mono', name: '暖褐古典黑白', category: 'travel',
+    css: 'grayscale(1) sepia(0.36) contrast(1.14) brightness(1.01)',
+    swatch: 'linear-gradient(135deg,#e5d8c8,#8c735b,#2e231a)',
+    overlay: { tintColor: '#C4A484', tintMode: 'soft-light', tintAlpha: 0.22, vignette: 0.28 }
+  }
 ];
 
 const STICKERS = ['✨', '🤍', '🌿', '☕', '📷', '🎀', '☀️', '⭐', '🌸', '🔥'];
@@ -57,7 +224,8 @@ const DEFAULT_PARAMS = () => ({
     slim: 22,
     eye: 15,
     autoBlemish: false,
-    manualSpot: false
+    manualSpot: false,
+    protectBg: true
   },
   filter: {
     id: 'none',
@@ -97,6 +265,11 @@ const state = {
   activeTool: 'beauty',
   comparing: false,
   zoom: 1,
+  panX: 0,
+  panY: 0,
+  isPanning: false,
+  panStart: { x: 0, y: 0, panX: 0, panY: 0 },
+  spaceHeld: false,
   imageName: 'Lumina_範例人像.png',
   sourceCanvas: null,
   params: DEFAULT_PARAMS(),
@@ -123,11 +296,13 @@ const state = {
   deferredInstallPrompt: null,
   toastTimer: null,
   detectedFaces: [],
+  personMaskCanvas: null,
   faceStatus: 'idle', // 'idle' | 'loading' | 'ready' | 'none' | 'error'
   faceCacheKey: '',
   showLandmarks: false,
   sourceVersion: 0,
-  exporting: false
+  exporting: false,
+  filterCategory: 'all'
 };
 
 // DOM references
@@ -461,6 +636,7 @@ function loadImageFile(file) {
       state.sourceCanvas = c;
       state.sourceVersion += 1;
       state.detectedFaces = [];
+      state.personMaskCanvas = null;
       state.faceCacheKey = '';
       state.faceStatus = 'idle';
       state.showLandmarks = false;
@@ -469,6 +645,8 @@ function loadImageFile(file) {
       state.history = [];
       state.historyIndex = -1;
       state.zoom = 1;
+      state.panX = 0;
+      state.panY = 0;
       pushHistory();
       renderInspector();
       renderCanvas();
@@ -523,11 +701,19 @@ async function runFaceDetection(workCanvas, cacheKey) {
     const faces = await detectFaces(snap);
     if (state.faceCacheKey !== cacheKey) return;
     state.detectedFaces = faces;
+    state.personMaskCanvas = null;
     state.faceStatus = faces.length > 0 ? 'ready' : 'none';
-    if (faces.length === 0) state.showLandmarks = false;
+    if (faces.length === 0) {
+      state.showLandmarks = false;
+    } else {
+      const mask = await segmentPerson(snap, faces);
+      if (state.faceCacheKey !== cacheKey) return;
+      state.personMaskCanvas = mask;
+    }
   } catch {
     if (state.faceCacheKey !== cacheKey) return;
     state.detectedFaces = [];
+    state.personMaskCanvas = null;
     state.faceStatus = 'error';
     state.showLandmarks = false;
   }
@@ -630,6 +816,104 @@ function renderCollageToCanvas(canvas) {
     ctx.drawImage(img, dx, dy, dw, dh);
     ctx.restore();
   });
+}
+
+function applyFilterGradeOverlay(ctx, preset, intensity, drawRect) {
+  if (!preset || !preset.overlay || intensity <= 0) return;
+  const ov = preset.overlay;
+  const { x, y, w, h } = drawRect;
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x, y, w, h);
+  ctx.clip();
+
+  // Matte lifted blacks (for film / Polaroid / Nordic / Morandi styles)
+  if (ov.matte && ov.matte.alpha > 0) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighten';
+    ctx.globalAlpha = Math.max(0, Math.min(1, ov.matte.alpha * intensity));
+    ctx.fillStyle = ov.matte.color;
+    ctx.fillRect(x, y, w, h);
+    ctx.restore();
+  }
+
+  // Split-tone gradient or solid color tint
+  if (ov.splitGradient && ov.splitGradient.length === 2) {
+    ctx.save();
+    ctx.globalCompositeOperation = ov.tintMode || 'soft-light';
+    ctx.globalAlpha = Math.max(0, Math.min(1, (ov.tintAlpha || 0.25) * intensity));
+    const grad = ctx.createLinearGradient(x, y, x + w * 0.4, y + h);
+    grad.addColorStop(0, ov.splitGradient[0]);
+    grad.addColorStop(1, ov.splitGradient[1]);
+    ctx.fillStyle = grad;
+    ctx.fillRect(x, y, w, h);
+    ctx.restore();
+  } else if (ov.tintColor) {
+    ctx.save();
+    ctx.globalCompositeOperation = ov.tintMode || 'soft-light';
+    ctx.globalAlpha = Math.max(0, Math.min(1, (ov.tintAlpha || 0.2) * intensity));
+    ctx.fillStyle = ov.tintColor;
+    ctx.fillRect(x, y, w, h);
+    ctx.restore();
+  }
+
+  // Optional preset vignette
+  if (ov.vignette && ov.vignette > 0) {
+    ctx.save();
+    const vg = ctx.createRadialGradient(
+      x + w / 2, y + h / 2, Math.min(w, h) * 0.30,
+      x + w / 2, y + h / 2, Math.max(w, h) * 0.72
+    );
+    vg.addColorStop(0, 'rgba(0,0,0,0)');
+    vg.addColorStop(1, `rgba(18,12,8,${Math.min(0.85, ov.vignette * intensity).toFixed(3)})`);
+    ctx.fillStyle = vg;
+    ctx.fillRect(x, y, w, h);
+    ctx.restore();
+  }
+
+  ctx.restore();
+}
+
+function clampPan() {
+  if (state.zoom <= 1) {
+    state.panX = 0;
+    state.panY = 0;
+    return;
+  }
+  const vp = dom['canvas-viewport'];
+  const frame = dom['canvas-frame'];
+  if (!vp || !frame) return;
+  const scaledW = frame.offsetWidth * state.zoom;
+  const scaledH = frame.offsetHeight * state.zoom;
+  const maxX = Math.max(0, (scaledW - vp.clientWidth) / 2 + 80);
+  const maxY = Math.max(0, (scaledH - vp.clientHeight) / 2 + 80);
+  state.panX = Math.max(-maxX, Math.min(maxX, state.panX));
+  state.panY = Math.max(-maxY, Math.min(maxY, state.panY));
+}
+
+function applyViewportTransform() {
+  clampPan();
+  const frame = dom['canvas-frame'];
+  const vp = dom['canvas-viewport'];
+  const canvas = dom['editor-canvas'];
+  if (!frame || !vp || !canvas) return;
+
+  canvas.style.transform = '';
+  frame.style.transform = `translate(${state.panX}px, ${state.panY}px) scale(${state.zoom})`;
+
+  const isDrawTool = state.activeTool === 'mosaic' || (state.activeTool === 'beauty' && state.params.beauty.manualSpot);
+  const isOverlayTool = state.activeTool === 'overlay' && state.params.overlay.items.length > 0;
+  const showGrab = state.spaceHeld || (state.zoom > 1 && !isDrawTool && !isOverlayTool);
+
+  vp.classList.toggle('cursor-grabbing', state.isPanning);
+  vp.classList.toggle('cursor-grab', !state.isPanning && showGrab);
+  canvas.classList.toggle('cursor-crosshair', !state.spaceHeld && !state.isPanning && isDrawTool);
+  canvas.classList.toggle('cursor-move', !state.spaceHeld && !state.isPanning && isOverlayTool && !isDrawTool);
+
+  if (dom['zoom-label']) {
+    dom['zoom-label'].textContent = `${Math.round(state.zoom * 100)}%`;
+  }
 }
 
 function renderCanvas() {
@@ -740,12 +1024,18 @@ function renderCanvas() {
   ctx.drawImage(work, drawX, drawY, drawW, drawH);
   ctx.restore();
 
+  // Apply preset split-tone / matte / vignette color-grading overlay
+  const activeFilterPreset = FILTERS.find((f) => f.id === state.params.filter.id);
+  if (activeFilterPreset && activeFilterPreset.id !== 'none') {
+    applyFilterGradeOverlay(ctx, activeFilterPreset, filterStrength, drawRect);
+  }
+
   const b = state.params.beauty;
   if (hasFaces) {
     // Precision MediaPipe skin-mask beauty (avoids eyes, eyebrows, lips)
     applySkinMaskBeauty(ctx, work, state.detectedFaces, b, filterStr, drawRect);
-    // GPU-accelerated WebGL local face warp (瘦臉 / 拉皮緊緻 / 大眼)
-    applyFaceWarpWebGL(canvas, state.detectedFaces, b, drawRect);
+    // GPU-accelerated WebGL local face warp (瘦臉 / 拉皮緊緻 / 大眼) with optional background protection
+    applyFaceWarpWebGL(canvas, state.detectedFaces, b, drawRect, state.personMaskCanvas, b.protectBg);
   } else {
     // Basic fallback for vector demo artwork / non-face photos
     if (b.smooth > 0 || b.autoBlemish) {
@@ -877,10 +1167,8 @@ function renderCanvas() {
     drawFaceLandmarksOverlay(ctx, state.detectedFaces, drawRect);
   }
 
-  // Apply CSS zoom preview
-  canvas.style.transform = `scale(${state.zoom})`;
-  canvas.classList.toggle('cursor-crosshair', state.activeTool === 'mosaic' || (state.activeTool === 'beauty' && state.params.beauty.manualSpot));
-  canvas.classList.toggle('cursor-move', state.activeTool === 'overlay' && state.params.overlay.items.length > 0);
+  // Apply viewport pan & zoom transform
+  applyViewportTransform();
   updateCanvasMeta();
 }
 
@@ -963,6 +1251,7 @@ function renderInspector() {
         <span class="section-label">瑕疵修復與偵測</span>
         ${toggleHtml({ key: 'beauty.autoBlemish', icon: 'auto_fix_high', title: '自動去斑', desc: '柔和淡化細小斑點與膚色不均', checked: p.beauty.autoBlemish })}
         ${toggleHtml({ key: 'beauty.manualSpot', icon: 'touch_app', title: '手動點選去斑', desc: '開啟後點擊畫布瑕疵處修補', checked: p.beauty.manualSpot })}
+        ${toggleHtml({ key: 'beauty.protectBg', icon: 'wallpaper', title: '背景保護（防拉伸）', desc: '瘦臉與拉皮時鎖定背景不被拉歪', checked: p.beauty.protectBg })}
         <div class="toggle-card" id="landmarks-toggle-card" ${landmarkDisabled ? 'style="opacity:0.5;cursor:not-allowed;"' : ''}>
           <div class="toggle-card-info">
             <div class="toggle-card-title">
@@ -977,20 +1266,29 @@ function renderInspector() {
       </div>
     `;
   } else if (state.activeTool === 'filter') {
+    const visibleFilters = state.filterCategory === 'all'
+      ? FILTERS
+      : FILTERS.filter((f) => f.id === 'none' || f.category === state.filterCategory);
     body.innerHTML = `
       <div class="control-group">
-        <span class="section-label">預設濾鏡</span>
-        <div class="chip-grid">
-          ${FILTERS.map((f) => `
-            <button type="button" class="chip-btn ${p.filter.id === f.id ? 'active' : ''}" data-filter-id="${f.id}">
-              <span class="filter-swatch" style="background:${f.swatch}"></span>
-              <span>${f.name}</span>
-            </button>
-          `).join('')}
-        </div>
+        ${sliderHtml({ key: 'filter.intensity', label: '濾鏡強度', value: p.filter.intensity, unit: '%' })}
       </div>
       <div class="control-group">
-        ${sliderHtml({ key: 'filter.intensity', label: '濾鏡強度', value: p.filter.intensity, unit: '%' })}
+        <div class="filter-cat-bar" role="tablist" aria-label="濾鏡分類">
+          ${FILTER_CATEGORIES.map((cat) => `
+            <button type="button" role="tab" aria-selected="${state.filterCategory === cat.id}" class="filter-cat-pill ${state.filterCategory === cat.id ? 'active' : ''}" data-filter-cat="${cat.id}">${cat.name}</button>
+          `).join('')}
+        </div>
+        <div class="filter-grid-scroll">
+          <div class="chip-grid">
+            ${visibleFilters.map((f) => `
+              <button type="button" class="chip-btn ${p.filter.id === f.id ? 'active' : ''}" data-filter-id="${f.id}">
+                <span class="filter-swatch" style="background:${f.swatch}"></span>
+                <span>${f.name}</span>
+              </button>
+            `).join('')}
+          </div>
+        </div>
       </div>
     `;
   } else if (state.activeTool === 'adjust') {
@@ -1253,7 +1551,13 @@ function bindInspectorEvents() {
     });
   }
 
-  // Filter presets
+  // Filter category tabs & presets
+  body.querySelectorAll('[data-filter-cat]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.filterCategory = btn.dataset.filterCat;
+      renderInspector();
+    });
+  });
   body.querySelectorAll('[data-filter-id]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.params.filter.id = btn.dataset.filterId;
@@ -1544,10 +1848,48 @@ function getNormalizedCanvasPoint(e) {
 }
 
 function bindCanvasPointerEvents() {
+  const viewport = dom['canvas-viewport'];
   const canvas = dom['editor-canvas'];
 
-  canvas.addEventListener('pointerdown', (e) => {
-    if (state.comparing) return;
+  const startPan = (e) => {
+    state.isPanning = true;
+    state.panStart = {
+      x: e.clientX,
+      y: e.clientY,
+      panX: state.panX,
+      panY: state.panY
+    };
+    viewport.setPointerCapture(e.pointerId);
+    applyViewportTransform();
+  };
+
+  // Pan by dragging anywhere inside the viewport (when zoomed, Space held, or middle-mouse)
+  viewport.addEventListener('pointerdown', (e) => {
+    const isMiddle = e.button === 1;
+    if (isMiddle) {
+      e.preventDefault();
+      startPan(e);
+      return;
+    }
+    if (e.button !== 0) return;
+
+    if (state.spaceHeld) {
+      e.preventDefault();
+      startPan(e);
+      return;
+    }
+
+    // If clicking empty background outside canvas while zoomed, allow panning immediately
+    if (e.target !== canvas) {
+      if (state.zoom > 1) startPan(e);
+      return;
+    }
+
+    if (state.comparing) {
+      if (state.zoom > 1) startPan(e);
+      return;
+    }
+
     const pt = getNormalizedCanvasPoint(e);
 
     if (state.activeTool === 'beauty' && state.params.beauty.manualSpot) {
@@ -1573,7 +1915,6 @@ function bindCanvasPointerEvents() {
     }
 
     if (state.activeTool === 'overlay' && state.params.overlay.items.length > 0) {
-      // Find nearest overlay item
       let closest = null;
       let minDist = 0.14;
       state.params.overlay.items.forEach((it) => {
@@ -1587,11 +1928,23 @@ function bindCanvasPointerEvents() {
         state.draggingOverlayId = closest.id;
         state.dragOffset = { x: closest.x - pt.x, y: closest.y - pt.y };
         canvas.setPointerCapture(e.pointerId);
+        return;
       }
+    }
+
+    // Default when zoomed: drag directly on the photo to pan
+    if (state.zoom > 1) {
+      startPan(e);
     }
   });
 
-  canvas.addEventListener('pointermove', (e) => {
+  viewport.addEventListener('pointermove', (e) => {
+    if (state.isPanning) {
+      state.panX = state.panStart.panX + (e.clientX - state.panStart.x);
+      state.panY = state.panStart.panY + (e.clientY - state.panStart.y);
+      applyViewportTransform();
+      return;
+    }
     if (!state.isPaintingMosaic && !state.draggingOverlayId) return;
     const pt = getNormalizedCanvasPoint(e);
 
@@ -1609,6 +1962,10 @@ function bindCanvasPointerEvents() {
   });
 
   const endPointer = () => {
+    if (state.isPanning) {
+      state.isPanning = false;
+      applyViewportTransform();
+    }
     if (state.isPaintingMosaic) {
       state.isPaintingMosaic = false;
       state.activeMosaicStroke = null;
@@ -1620,8 +1977,19 @@ function bindCanvasPointerEvents() {
       pushHistory();
     }
   };
-  canvas.addEventListener('pointerup', endPointer);
-  canvas.addEventListener('pointercancel', endPointer);
+  viewport.addEventListener('pointerup', endPointer);
+  viewport.addEventListener('pointercancel', endPointer);
+  viewport.addEventListener('auxclick', (e) => {
+    if (e.button === 1) e.preventDefault();
+  });
+
+  // Smooth mouse wheel zoom up to 400%
+  viewport.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const delta = e.deltaY < 0 ? 0.15 : -0.15;
+    state.zoom = Math.max(0.4, Math.min(4, Number((state.zoom + delta).toFixed(2))));
+    applyViewportTransform();
+  }, { passive: false });
 }
 
 /* ============================================================
@@ -1631,7 +1999,7 @@ function resetCurrentTool() {
   const def = DEFAULT_PARAMS();
   const tool = state.activeTool;
   if (tool === 'beauty') {
-    state.params.beauty = { smooth: 0, whiten: 0, lift: 0, slim: 0, eye: 0, autoBlemish: false, manualSpot: false };
+    state.params.beauty = { smooth: 0, whiten: 0, lift: 0, slim: 0, eye: 0, autoBlemish: false, manualSpot: false, protectBg: true };
     state.params.spots = [];
   } else if (tool === 'filter') {
     state.params.filter = def.filter;
@@ -1658,7 +2026,7 @@ function resetCurrentTool() {
 
 function resetAll() {
   state.params = DEFAULT_PARAMS();
-  state.params.beauty = { smooth: 0, whiten: 0, lift: 0, slim: 0, eye: 0, autoBlemish: false, manualSpot: false };
+  state.params.beauty = { smooth: 0, whiten: 0, lift: 0, slim: 0, eye: 0, autoBlemish: false, manualSpot: false, protectBg: true };
   state.collageImages = [];
   pushHistory();
   renderInspector();
@@ -1847,16 +2215,18 @@ function bindGlobalEvents() {
 
   // Zoom controls
   dom['zoom-out-btn'].addEventListener('click', () => {
-    state.zoom = Math.max(0.4, Number((state.zoom - 0.15).toFixed(2)));
-    renderCanvas();
+    state.zoom = Math.max(0.4, Number((state.zoom - 0.2).toFixed(2)));
+    applyViewportTransform();
   });
   dom['zoom-in-btn'].addEventListener('click', () => {
-    state.zoom = Math.min(2.5, Number((state.zoom + 0.15).toFixed(2)));
-    renderCanvas();
+    state.zoom = Math.min(4, Number((state.zoom + 0.2).toFixed(2)));
+    applyViewportTransform();
   });
   dom['zoom-fit-btn'].addEventListener('click', () => {
     state.zoom = 1;
-    renderCanvas();
+    state.panX = 0;
+    state.panY = 0;
+    applyViewportTransform();
   });
 
   // Export modal
@@ -1876,8 +2246,12 @@ function bindGlobalEvents() {
 
   // Keyboard shortcuts
   window.addEventListener('keydown', (e) => {
-    if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+    if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT') return;
+    if (e.code === 'Space' && !state.spaceHeld) {
+      e.preventDefault();
+      state.spaceHeld = true;
+      applyViewportTransform();
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
       e.preventDefault();
       undo();
     } else if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'y' || (e.shiftKey && e.key.toLowerCase() === 'z'))) {
@@ -1886,6 +2260,13 @@ function bindGlobalEvents() {
     } else if (e.key === 'Escape') {
       closeExportModal();
       dom['theme-popover'].hidden = true;
+    }
+  });
+  window.addEventListener('keyup', (e) => {
+    if (e.code === 'Space' && state.spaceHeld) {
+      state.spaceHeld = false;
+      state.isPanning = false;
+      applyViewportTransform();
     }
   });
 }
