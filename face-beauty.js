@@ -324,7 +324,7 @@ export function applySkinMaskBeauty(ctx, sourceCanvas, faces, beauty, filterStr,
     ctx.restore();
   }
 
-  // 2. 自動去斑 — Conservative localized dark-spot suppression inside skin mask
+  // 2. 自動去斑 — Two-scale Difference-of-Gaussians small-spot detector (preserves facial shadows)
   if (autoBlemish) {
     const scale = Math.min(1, 640 / Math.max(w, h));
     const sw = Math.max(1, Math.round(w * scale));
@@ -336,13 +336,24 @@ export function applySkinMaskBeauty(ctx, sourceCanvas, faces, beauty, filterStr,
     const octx = origSmall.getContext('2d');
     octx.drawImage(ctx.canvas, dx, dy, drawRect.w, drawRect.h, 0, 0, sw, sh);
 
-    const blurSmall = document.createElement('canvas');
-    blurSmall.width = sw;
-    blurSmall.height = sh;
-    const bctx = blurSmall.getContext('2d');
-    bctx.filter = `blur(${Math.max(3, Math.round(Math.min(sw, sh) * 0.018))}px)`;
-    bctx.drawImage(origSmall, 0, 0);
-    bctx.filter = 'none';
+    const tightR = Math.max(2, Math.round(Math.min(sw, sh) * 0.0055));
+    const wideR = Math.max(6, tightR * 3);
+
+    const blurTight = document.createElement('canvas');
+    blurTight.width = sw;
+    blurTight.height = sh;
+    const btctx = blurTight.getContext('2d');
+    btctx.filter = `blur(${tightR}px)`;
+    btctx.drawImage(origSmall, 0, 0);
+    btctx.filter = 'none';
+
+    const blurWide = document.createElement('canvas');
+    blurWide.width = sw;
+    blurWide.height = sh;
+    const bwctx = blurWide.getContext('2d');
+    bwctx.filter = `blur(${wideR}px)`;
+    bwctx.drawImage(origSmall, 0, 0);
+    bwctx.filter = 'none';
 
     const maskSmall = document.createElement('canvas');
     maskSmall.width = sw;
@@ -352,27 +363,35 @@ export function applySkinMaskBeauty(ctx, sourceCanvas, faces, beauty, filterStr,
 
     try {
       const origData = octx.getImageData(0, 0, sw, sh);
-      const blurData = bctx.getImageData(0, 0, sw, sh);
+      const tightData = btctx.getImageData(0, 0, sw, sh);
+      const wideData = bwctx.getImageData(0, 0, sw, sh);
       const maskData = msctx.getImageData(0, 0, sw, sh);
       const od = origData.data;
-      const bd = blurData.data;
+      const bt = tightData.data;
+      const bw = wideData.data;
       const md = maskData.data;
       const out = new Uint8ClampedArray(od.length);
 
       for (let i = 0; i < od.length; i += 4) {
         const maskAlpha = md[i + 3] / 255;
-        if (maskAlpha < 0.15) continue;
+        if (maskAlpha < 0.2) continue;
 
         const lumO = od[i] * 0.299 + od[i + 1] * 0.587 + od[i + 2] * 0.114;
-        const lumB = bd[i] * 0.299 + bd[i + 1] * 0.587 + bd[i + 2] * 0.114;
-        const diff = lumB - lumO;
+        const lumTight = bt[i] * 0.299 + bt[i + 1] * 0.587 + bt[i + 2] * 0.114;
+        const lumWide = bw[i] * 0.299 + bw[i + 1] * 0.587 + bw[i + 2] * 0.114;
 
-        // Only lift localized darker spots within a conservative range so moles/features stay natural
-        if (diff > 7 && diff < 56) {
-          const strength = Math.min(0.68, ((diff - 7) / 36) * 0.68) * maskAlpha;
-          out[i] = bd[i];
-          out[i + 1] = bd[i + 1];
-          out[i + 2] = bd[i + 2];
+        // Small dark spots/freckles vs small red acne spots
+        const localDrop = lumTight - lumO;
+        const redExcess = (od[i] - od[i + 1]) - (bt[i] - bt[i + 1]);
+        const spotScore = smoothstep(9, 26, localDrop) + smoothstep(6, 20, redExcess) * 0.65;
+        // Reject broad facial shadows, nose borders, and dark glasses rims
+        const flatnessGate = 1.0 - smoothstep(7, 16, Math.abs(lumTight - lumWide));
+        const strength = Math.min(0.75, spotScore * flatnessGate * 0.72) * maskAlpha;
+
+        if (strength > 0.02) {
+          out[i] = bt[i];
+          out[i + 1] = bt[i + 1];
+          out[i + 2] = bt[i + 2];
           out[i + 3] = Math.round(strength * 255);
         }
       }
@@ -383,6 +402,7 @@ export function applySkinMaskBeauty(ctx, sourceCanvas, faces, beauty, filterStr,
       patchCanvas.getContext('2d').putImageData(new ImageData(out, sw, sh), 0, 0);
 
       ctx.save();
+      ctx.filter = 'blur(1px)';
       ctx.drawImage(patchCanvas, dx, dy, drawRect.w, drawRect.h);
       ctx.restore();
     } catch {
