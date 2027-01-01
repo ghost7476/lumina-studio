@@ -57,7 +57,7 @@ export async function initFaceLandmarker() {
           delegate: 'GPU'
         },
         runningMode: 'IMAGE',
-        numFaces: 3,
+        numFaces: 8,
         outputFaceBlendshapes: false,
         outputFacialTransformationMatrixes: false
       });
@@ -68,7 +68,7 @@ export async function initFaceLandmarker() {
           delegate: 'CPU'
         },
         runningMode: 'IMAGE',
-        numFaces: 3,
+        numFaces: 8,
         outputFaceBlendshapes: false,
         outputFacialTransformationMatrixes: false
       });
@@ -919,17 +919,20 @@ export function applyTargetedFaceRetouch(ctx, sourceCanvas, faces, beauty, filte
     ctx.restore();
   }
 
-  // 9. 自然潤唇 (Natural lip tint excluding inner mouth/teeth)
+  // 9. 自然潤唇 (Natural lip tint — per-face adaptive shade when available)
   if (lipTint > 0) {
     const s = lipTint / 100;
     const lipMask = document.createElement('canvas');
     lipMask.width = w;
     lipMask.height = h;
     const lpctx = lipMask.getContext('2d');
+    const usePerFaceAdaptive = lipColor === 'adaptive' && Array.isArray(beauty.faceProfiles);
     lpctx.save();
-    lpctx.fillStyle = beauty.resolvedLipColor || lipColor || '#C97B7E';
     lpctx.filter = 'blur(2.5px)';
-    faces.forEach((lm) => {
+    faces.forEach((lm, idx) => {
+      lpctx.fillStyle = usePerFaceAdaptive
+        ? (beauty.faceProfiles[idx]?.adaptiveLipHex || beauty.resolvedLipColor || '#C97B7E')
+        : (beauty.resolvedLipColor || lipColor || '#C97B7E');
       tracePolygon(lpctx, lm, LIPS, w, h);
       lpctx.fill();
     });
@@ -1186,22 +1189,63 @@ export function applyFaceWarpWebGL(canvas, faces, beauty, drawRect, personMaskCa
     y: (drawRect.y + pt.y * drawRect.h) / ch
   });
 
+  const useBgProtection = Boolean(protectBg && personMaskCanvas);
+  const { gl, canvas: glCanvas, maskBuf, program, texture, maskTexture } = res;
+  if (glCanvas.width !== cw || glCanvas.height !== ch) {
+    glCanvas.width = cw;
+    glCanvas.height = ch;
+    gl.viewport(0, 0, cw, ch);
+  }
+
+  gl.useProgram(program);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+
+  // Upload person mask once for all face passes
+  gl.activeTexture(gl.TEXTURE1);
+  gl.bindTexture(gl.TEXTURE_2D, maskTexture);
+  if (useBgProtection) {
+    if (maskBuf.width !== cw || maskBuf.height !== ch) {
+      maskBuf.width = cw;
+      maskBuf.height = ch;
+    }
+    const mctx = maskBuf.getContext('2d');
+    mctx.clearRect(0, 0, cw, ch);
+    mctx.save();
+    mctx.filter = 'blur(4px)';
+    mctx.drawImage(personMaskCanvas, drawRect.x, drawRect.y, drawRect.w, drawRect.h);
+    mctx.restore();
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, maskBuf);
+  } else {
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([255, 255, 255, 255]));
+  }
+
+  gl.uniform1i(res.uTex, 0);
+  gl.uniform1i(res.uMask, 1);
+  gl.uniform1f(res.uUseMask, useBgProtection ? 1.0 : 0.0);
+  gl.uniform1f(res.uAspect, aspect);
+
   const posRadius = new Float32Array(MAX_WARPS * 4);
   const delta = new Float32Array(MAX_WARPS * 2);
-  let count = 0;
+  const ctx = canvas.getContext('2d');
 
-  const pushOp = (cx, cy, r, mode, dx, dy) => {
-    if (count >= MAX_WARPS || r <= 0.0001) return;
-    posRadius[count * 4] = cx;
-    posRadius[count * 4 + 1] = cy;
-    posRadius[count * 4 + 2] = r;
-    posRadius[count * 4 + 3] = mode;
-    delta[count * 2] = dx;
-    delta[count * 2 + 1] = dy;
-    count += 1;
-  };
-
+  // Execute one WebGL warp pass per face so group photos never hit the MAX_WARPS cap
   faces.forEach((lm) => {
+    posRadius.fill(0);
+    delta.fill(0);
+    let count = 0;
+
+    const pushOp = (cx, cy, r, mode, dx, dy) => {
+      if (count >= MAX_WARPS || r <= 0.0001) return;
+      posRadius[count * 4] = cx;
+      posRadius[count * 4 + 1] = cy;
+      posRadius[count * 4 + 2] = r;
+      posRadius[count * 4 + 3] = mode;
+      delta[count * 2] = dx;
+      delta[count * 2 + 1] = dy;
+      count += 1;
+    };
+
     const leftCheekEdge = toCanvasUV(lm[234]);
     const rightCheekEdge = toCanvasUV(lm[454]);
     const faceWidth = Math.max(0.02, distAspect(leftCheekEdge, rightCheekEdge, aspect));
@@ -1211,7 +1255,6 @@ export function applyFaceWarpWebGL(canvas, faces, beauty, drawRect, personMaskCa
     const noseTip = toCanvasUV(lm[1]);
     const centerLineX = (noseTip.x + chin.x) * 0.5;
 
-    // Face-aligned up vector for accurate lift even on tilted heads
     const upRawX = forehead.x - chin.x;
     const upRawY = forehead.y - chin.y;
     const upLen = Math.hypot(upRawX, upRawY) || 1;
@@ -1257,7 +1300,6 @@ export function applyFaceWarpWebGL(canvas, faces, beauty, drawRect, personMaskCa
         pushOp(pt.x, pt.y, radius, 0.0, upX * liftAmount + inwardX, upY * liftAmount);
       });
 
-      // Subtle outer-eye / temple lift
       [33, 263].forEach((idx) => {
         const pt = toCanvasUV(lm[idx]);
         pushOp(pt.x, pt.y, faceWidth * 0.14, 0.0, upX * liftAmount * 0.35, upY * liftAmount * 0.35);
@@ -1273,60 +1315,24 @@ export function applyFaceWarpWebGL(canvas, faces, beauty, drawRect, personMaskCa
         pushOp(pt.x, pt.y, radius, 0.0, (noseTip.x - pt.x) * noseStrength, 0);
       });
     }
+
+    if (count === 0) return;
+
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
+
+    gl.uniform1i(res.uCount, count);
+    gl.uniform4fv(res.uPosRadius, posRadius);
+    gl.uniform2fv(res.uDelta, delta);
+
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+
+    ctx.save();
+    ctx.clearRect(0, 0, cw, ch);
+    ctx.drawImage(glCanvas, 0, 0);
+    ctx.restore();
   });
-
-  if (count === 0) return;
-
-  const useBgProtection = Boolean(protectBg && personMaskCanvas);
-  const { gl, canvas: glCanvas, maskBuf, program, texture, maskTexture } = res;
-  if (glCanvas.width !== cw || glCanvas.height !== ch) {
-    glCanvas.width = cw;
-    glCanvas.height = ch;
-    gl.viewport(0, 0, cw, ch);
-  }
-
-  // Single-pass mask-weighted warp: zero cutout, zero blurry infill halo
-  gl.useProgram(program);
-  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-
-  gl.activeTexture(gl.TEXTURE0);
-  gl.bindTexture(gl.TEXTURE_2D, texture);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
-
-  gl.activeTexture(gl.TEXTURE1);
-  gl.bindTexture(gl.TEXTURE_2D, maskTexture);
-  if (useBgProtection) {
-    if (maskBuf.width !== cw || maskBuf.height !== ch) {
-      maskBuf.width = cw;
-      maskBuf.height = ch;
-    }
-    const mctx = maskBuf.getContext('2d');
-    mctx.clearRect(0, 0, cw, ch);
-    mctx.save();
-    mctx.filter = 'blur(4px)';
-    mctx.drawImage(personMaskCanvas, drawRect.x, drawRect.y, drawRect.w, drawRect.h);
-    mctx.restore();
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, maskBuf);
-  } else {
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([255, 255, 255, 255]));
-  }
-
-  gl.uniform1i(res.uTex, 0);
-  gl.uniform1i(res.uMask, 1);
-  gl.uniform1f(res.uUseMask, useBgProtection ? 1.0 : 0.0);
-  gl.uniform1f(res.uAspect, aspect);
-  gl.uniform1i(res.uCount, count);
-  gl.uniform4fv(res.uPosRadius, posRadius);
-  gl.uniform2fv(res.uDelta, delta);
-
-  gl.drawArrays(gl.TRIANGLES, 0, 6);
-
-  const ctx = canvas.getContext('2d');
-  ctx.save();
-  ctx.clearRect(0, 0, cw, ch);
-  ctx.drawImage(glCanvas, 0, 0);
-  ctx.restore();
 }
 
 /* ============================================================
@@ -1383,32 +1389,7 @@ function getMedianRgbFromSamples(samples) {
   return { r: sr / mid.length, g: sg / mid.length, b: sb / mid.length };
 }
 
-/**
- * Analyze the detected face's native skin tone, lip tone, roughness, redness,
- * under-eye darkness, and T-zone shine so presets and lip tint adapt naturally.
- */
-export function analyzeFaceProfile(workCanvas, faces) {
-  if (!workCanvas || !faces || faces.length === 0) return null;
-  const w = workCanvas.width;
-  const h = workCanvas.height;
-  const lm = faces[0];
-  const scale = Math.min(1, 360 / Math.max(w, h));
-  const sw = Math.max(1, Math.round(w * scale));
-  const sh = Math.max(1, Math.round(h * scale));
-
-  const small = document.createElement('canvas');
-  small.width = sw;
-  small.height = sh;
-  const sctx = small.getContext('2d');
-  sctx.drawImage(workCanvas, 0, 0, sw, sh);
-
-  let fullData;
-  try {
-    fullData = sctx.getImageData(0, 0, sw, sh).data;
-  } catch {
-    return null;
-  }
-
+function analyzeSingleFace(fullData, sw, sh, lm) {
   const readPx = (x, y) => {
     const cx = Math.max(0, Math.min(sw - 1, x));
     const cy = Math.max(0, Math.min(sh - 1, y));
@@ -1484,7 +1465,6 @@ export function analyzeFaceProfile(workCanvas, faces) {
   const lipRgb = getMedianRgbFromSamples(lipSamples) || { r: 196, g: 120, b: 122 };
   const lipHex = toHex(lipRgb.r, lipRgb.g, lipRgb.b);
   const lipRedness = (lipRgb.r - lipRgb.g) / Math.max(1, lipRgb.r + lipRgb.g + lipRgb.b);
-  // Subtle natural rosier version of the user's own lip shade
   const adaptiveLipHex = toHex(lipRgb.r * 1.08, lipRgb.g * 0.95, lipRgb.b * 0.95);
 
   // 3. Under-eye darkness vs cheek skin
@@ -1539,7 +1519,6 @@ export function analyzeFaceProfile(workCanvas, faces) {
   });
   const shineRatio = tTotal > 0 ? tBright / tTotal : 0;
 
-  // Smooth adaptive need multipliers in [0.30, 1.0]
   const smoothNeed = clampNeed(0.30 + smoothstep(2.0, 9.0, skinRoughness) * 0.70);
   const whitenNeed = clampNeed(1.0 - smoothstep(145, 200, skinLum) * 0.70);
   const lightNeed = clampNeed(1.0 - smoothstep(130, 185, skinLum) * 0.70);
@@ -1548,7 +1527,6 @@ export function analyzeFaceProfile(workCanvas, faces) {
   const darkCircleNeed = clampNeed(0.30 + smoothstep(4, 24, darkCircleDelta) * 0.70);
   const shineNeed = clampNeed(0.30 + smoothstep(0.02, 0.22, shineRatio) * 0.70);
 
-  // Build concise 1-line summary in Traditional Chinese
   const tags = [];
   if (skinLum < 138) tags.push('臉部偏暗');
   else if (skinLum > 182) tags.push('膚色白皙');
@@ -1579,4 +1557,38 @@ export function analyzeFaceProfile(workCanvas, faces) {
     shineNeed,
     summary: tags.slice(0, 3).join(' · ')
   };
+}
+
+/**
+ * Analyze all detected faces in one shared snapshot (supports group photos cleanly).
+ */
+export function analyzeFaceProfiles(workCanvas, faces) {
+  if (!workCanvas || !faces || faces.length === 0) return [];
+  const w = workCanvas.width;
+  const h = workCanvas.height;
+  const scale = Math.min(1, 360 / Math.max(w, h));
+  const sw = Math.max(1, Math.round(w * scale));
+  const sh = Math.max(1, Math.round(h * scale));
+
+  const small = document.createElement('canvas');
+  small.width = sw;
+  small.height = sh;
+  const sctx = small.getContext('2d');
+  sctx.drawImage(workCanvas, 0, 0, sw, sh);
+
+  let fullData;
+  try {
+    fullData = sctx.getImageData(0, 0, sw, sh).data;
+  } catch {
+    return [];
+  }
+
+  return faces.map((lm) => analyzeSingleFace(fullData, sw, sh, lm));
+}
+
+/**
+ * Backward-compatible single-face profile helper.
+ */
+export function analyzeFaceProfile(workCanvas, faces) {
+  return analyzeFaceProfiles(workCanvas, faces)[0] || null;
 }

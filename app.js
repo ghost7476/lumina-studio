@@ -6,7 +6,7 @@
 import {
   detectFaces,
   segmentPerson,
-  analyzeFaceProfile,
+  analyzeFaceProfiles,
   applySkinMaskBeauty,
   applyFaceWarpWebGL,
   drawFaceLandmarksOverlay
@@ -333,7 +333,7 @@ const state = {
   isPanning: false,
   panStart: { x: 0, y: 0, panX: 0, panY: 0 },
   spaceHeld: false,
-  imageName: 'Lumina_範例人像.png',
+  imageName: 'Lumina_範例人像.jpg',
   sourceCanvas: null,
   params: DEFAULT_PARAMS(),
   history: [],
@@ -361,6 +361,7 @@ const state = {
   detectedFaces: [],
   personMaskCanvas: null,
   faceProfile: null,
+  faceProfiles: [],
   faceStatus: 'idle', // 'idle' | 'loading' | 'ready' | 'none' | 'error'
   faceCacheKey: '',
   showLandmarks: false,
@@ -708,6 +709,7 @@ function loadImageFile(file) {
       state.detectedFaces = [];
       state.personMaskCanvas = null;
       state.faceProfile = null;
+      state.faceProfiles = [];
       state.faceCacheKey = '';
       state.faceStatus = 'idle';
       state.showLandmarks = false;
@@ -780,15 +782,17 @@ async function runFaceDetection(workCanvas, cacheKey) {
     state.detectedFaces = faces;
     state.personMaskCanvas = null;
     state.faceProfile = null;
+    state.faceProfiles = [];
     state.faceStatus = faces.length > 0 ? 'ready' : 'none';
     if (faces.length === 0) {
       state.showLandmarks = false;
     } else {
-      const profile = analyzeFaceProfile(snap, faces);
-      if (profile) {
-        state.faceProfile = profile;
-        state.suggestedSkinColors = profile.suggestedSkinColors;
-        state.spotColor = profile.suggestedSkinColors[1];
+      const profiles = analyzeFaceProfiles(snap, faces);
+      state.faceProfiles = profiles;
+      state.faceProfile = profiles[0] || null;
+      if (profiles[0]) {
+        state.suggestedSkinColors = profiles[0].suggestedSkinColors;
+        state.spotColor = profiles[0].suggestedSkinColors[1];
       }
       const mask = await segmentPerson(snap, faces);
       if (state.faceCacheKey !== cacheKey) return;
@@ -799,6 +803,7 @@ async function runFaceDetection(workCanvas, cacheKey) {
     state.detectedFaces = [];
     state.personMaskCanvas = null;
     state.faceProfile = null;
+    state.faceProfiles = [];
     state.faceStatus = 'error';
     state.showLandmarks = false;
   }
@@ -1120,8 +1125,8 @@ function renderCanvas() {
     const resolvedLipColor = b.lipColor === 'adaptive'
       ? (state.faceProfile?.adaptiveLipHex || '#C97B7E')
       : b.lipColor;
-    // Precision MediaPipe skin-mask beauty (avoids eyes, eyebrows, lips)
-    applySkinMaskBeauty(ctx, work, state.detectedFaces, { ...b, resolvedLipColor }, filterStr, drawRect);
+    // Precision MediaPipe skin-mask beauty (avoids eyes, eyebrows, lips; per-face adaptive lip tint)
+    applySkinMaskBeauty(ctx, work, state.detectedFaces, { ...b, resolvedLipColor, faceProfiles: state.faceProfiles }, filterStr, drawRect);
     // GPU-accelerated WebGL local face warp (瘦臉 / 拉皮緊緻 / 大眼) with optional background protection
     applyFaceWarpWebGL(canvas, state.detectedFaces, b, drawRect, state.personMaskCanvas, b.protectBg);
   } else {
@@ -1362,7 +1367,14 @@ function renderInspector() {
             <span>${faceBanner}</span>
           </span>
         </div>
-        ${state.faceProfile ? `
+        ${state.faceProfiles.length > 1 ? `
+          <div class="list-item">
+            <span class="toggle-card-title">
+              <span class="material-symbols-outlined accent-icon" aria-hidden="true">groups</span>
+              <span class="helper-text">已自動啟用多人最佳化（${state.faceProfiles.length} 人獨立唇色與塑形）</span>
+            </span>
+          </div>
+        ` : (state.faceProfile ? `
           <div class="list-item">
             <span class="toggle-card-title">
               <span class="swatch-pair">
@@ -1372,7 +1384,7 @@ function renderInspector() {
               <span class="helper-text">偵測：${state.faceProfile.summary}</span>
             </span>
           </div>
-        ` : ''}
+        ` : '')}
         <span class="section-label">一鍵美顏預設</span>
         <div class="chip-grid">
           ${BEAUTY_PRESETS.map((bp) => `
@@ -1732,27 +1744,30 @@ function bindInspectorEvents() {
     });
   });
 
-  // Beauty presets (adaptive scaling when faceProfile is available)
+  // Beauty presets (adaptive scaling — averages across all faces in group photos)
   body.querySelectorAll('[data-beauty-preset]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const preset = BEAUTY_PRESETS.find((bp) => bp.id === btn.dataset.beautyPreset);
       if (!preset) return;
-      const pf = state.faceProfile;
+      const pfs = state.faceProfiles;
       const scaled = { ...preset.values, lipColor: 'adaptive' };
-      if (pf) {
-        scaled.smooth = Math.round(scaled.smooth * pf.smoothNeed);
-        scaled.whiten = Math.round(scaled.whiten * pf.whitenNeed);
-        scaled.faceLight = Math.round(scaled.faceLight * pf.lightNeed);
-        scaled.antiShine = Math.round(scaled.antiShine * pf.shineNeed);
-        scaled.darkCircles = Math.round(scaled.darkCircles * pf.darkCircleNeed);
-        scaled.blush = Math.round(scaled.blush * pf.blushNeed);
-        scaled.lipTint = Math.round(scaled.lipTint * pf.lipNeed);
+      if (pfs && pfs.length > 0) {
+        const avg = (k) => pfs.reduce((sum, p) => sum + p[k], 0) / pfs.length;
+        scaled.smooth = Math.round(scaled.smooth * avg('smoothNeed'));
+        scaled.whiten = Math.round(scaled.whiten * avg('whitenNeed'));
+        scaled.faceLight = Math.round(scaled.faceLight * avg('lightNeed'));
+        scaled.antiShine = Math.round(scaled.antiShine * avg('shineNeed'));
+        scaled.darkCircles = Math.round(scaled.darkCircles * avg('darkCircleNeed'));
+        scaled.blush = Math.round(scaled.blush * avg('blushNeed'));
+        scaled.lipTint = Math.round(scaled.lipTint * avg('lipNeed'));
       }
       Object.assign(state.params.beauty, scaled);
       pushHistory();
       renderInspector();
       renderCanvas();
-      showToast(pf ? `已依膚況自適應套用「${preset.name}」` : `已套用「${preset.name}」`);
+      showToast(pfs.length > 1
+        ? `已依 ${pfs.length} 人膚況最佳化套用「${preset.name}」`
+        : (pfs.length === 1 ? `已依膚況自適應套用「${preset.name}」` : `已套用「${preset.name}」`));
     });
   });
   body.querySelectorAll('[data-lip-color]').forEach((dot) => {
@@ -2569,6 +2584,37 @@ function bindGlobalEvents() {
   });
 }
 
+function loadDemoPortrait() {
+  const img = new Image();
+  img.onload = () => {
+    // Only apply if user hasn't already imported their own photo
+    if (state.sourceVersion !== 0) return;
+    const maxDim = 1400;
+    let w = img.naturalWidth;
+    let h = img.naturalHeight;
+    if (w > maxDim || h > maxDim) {
+      const s = maxDim / Math.max(w, h);
+      w = Math.round(w * s);
+      h = Math.round(h * s);
+    }
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    c.getContext('2d').drawImage(img, 0, 0, w, h);
+
+    state.sourceCanvas = c;
+    state.sourceVersion += 1;
+    state.imageName = 'Lumina_範例人像.jpg';
+    state.detectedFaces = [];
+    state.personMaskCanvas = null;
+    state.faceProfile = null;
+    state.faceProfiles = [];
+    state.faceCacheKey = '';
+    renderCanvas();
+  };
+  img.src = './assets/demo-portrait.jpg';
+}
+
 function init() {
   cacheDom();
   applyTheme(state.theme);
@@ -2580,6 +2626,7 @@ function init() {
   renderInspector();
   renderCanvas();
   setupPWA();
+  loadDemoPortrait();
 }
 
 init();

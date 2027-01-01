@@ -1,10 +1,11 @@
-const CACHE_NAME = 'lumina-studio-v11';
+const CACHE_NAME = 'lumina-studio-v12';
 const ASSETS = [
   './',
   './index.html',
   './styles.css',
   './app.js',
   './face-beauty.js',
+  './assets/demo-portrait.jpg',
   './manifest.webmanifest',
   './icons/icon.svg'
 ];
