@@ -1,0 +1,555 @@
+/* ============================================================
+   Lumina Studio — MediaPipe Face Landmarker & WebGL Beauty Engine
+   468+ facial landmarks, feathered skin-mask smoothing/whitening,
+   and GPU-accelerated local warp (瘦臉 / 拉皮緊緻 / 大眼)
+   ============================================================ */
+
+const VISION_BUNDLE_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs';
+const WASM_BASE_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm';
+const FACE_MODEL_URL = 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
+
+// Canonical MediaPipe Face Mesh landmark contour indices
+export const FACE_OVAL = [10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378, 400, 377, 152, 148, 176, 149, 150, 136, 172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109];
+export const LEFT_EYE = [33, 246, 161, 160, 159, 158, 157, 173, 133, 155, 154, 153, 145, 144, 163, 7];
+export const RIGHT_EYE = [362, 398, 384, 385, 386, 387, 388, 466, 263, 249, 390, 373, 374, 380, 381, 382];
+export const LEFT_EYEBROW = [70, 63, 105, 66, 107, 55, 65, 52, 53, 46];
+export const RIGHT_EYEBROW = [300, 293, 334, 296, 336, 285, 295, 282, 283, 276];
+export const LIPS = [61, 185, 40, 39, 37, 0, 267, 269, 270, 409, 291, 375, 321, 405, 314, 17, 84, 181, 91, 146];
+
+let landmarkerInstance = null;
+let landmarkerPromise = null;
+
+/**
+ * Lazily initialize the MediaPipe FaceLandmarker singleton.
+ */
+export async function initFaceLandmarker() {
+  if (landmarkerInstance) return landmarkerInstance;
+  if (landmarkerPromise) return landmarkerPromise;
+
+  landmarkerPromise = (async () => {
+    const vision = await import(VISION_BUNDLE_URL);
+    const { FilesetResolver, FaceLandmarker } = vision;
+    const fileset = await FilesetResolver.forVisionTasks(WASM_BASE_URL);
+
+    try {
+      landmarkerInstance = await FaceLandmarker.createFromOptions(fileset, {
+        baseOptions: {
+          modelAssetPath: FACE_MODEL_URL,
+          delegate: 'GPU'
+        },
+        runningMode: 'IMAGE',
+        numFaces: 3,
+        outputFaceBlendshapes: false,
+        outputFacialTransformationMatrixes: false
+      });
+    } catch {
+      landmarkerInstance = await FaceLandmarker.createFromOptions(fileset, {
+        baseOptions: {
+          modelAssetPath: FACE_MODEL_URL,
+          delegate: 'CPU'
+        },
+        runningMode: 'IMAGE',
+        numFaces: 3,
+        outputFaceBlendshapes: false,
+        outputFacialTransformationMatrixes: false
+      });
+    }
+    return landmarkerInstance;
+  })();
+
+  try {
+    return await landmarkerPromise;
+  } catch (err) {
+    landmarkerPromise = null;
+    throw err;
+  }
+}
+
+/**
+ * Detect facial landmarks on an HTMLCanvasElement.
+ * Returns Array<Array<{x, y, z}>> (empty array if no face or on error).
+ */
+export async function detectFaces(canvas) {
+  if (!canvas || canvas.width === 0 || canvas.height === 0) return [];
+  try {
+    const landmarker = await initFaceLandmarker();
+    const result = landmarker.detect(canvas);
+    return Array.isArray(result?.faceLandmarks) ? result.faceLandmarks : [];
+  } catch (err) {
+    console.warn('MediaPipe FaceLandmarker detection failed:', err);
+    return [];
+  }
+}
+
+/* ============================================================
+   Skin Mask Helpers & Beauty Compositing
+   ============================================================ */
+function tracePolygon(ctx, landmarks, indices, width, height) {
+  if (!indices.length) return;
+  ctx.beginPath();
+  for (let i = 0; i < indices.length; i += 1) {
+    const pt = landmarks[indices[i]];
+    if (!pt) continue;
+    const px = pt.x * width;
+    const py = pt.y * height;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+}
+
+function buildSkinMaskCanvas(faces, width, height) {
+  const mask = document.createElement('canvas');
+  mask.width = width;
+  mask.height = height;
+  const mctx = mask.getContext('2d');
+
+  // Compute feather scale relative to canvas size
+  const feather = Math.max(4, Math.min(20, Math.round(Math.min(width, height) * 0.014)));
+  const featurePad = Math.max(3, Math.round(feather * 0.55));
+
+  // Fill face oval with soft feathering
+  mctx.save();
+  mctx.fillStyle = '#FFFFFF';
+  mctx.filter = `blur(${feather}px)`;
+  faces.forEach((lm) => {
+    tracePolygon(mctx, lm, FACE_OVAL, width, height);
+    mctx.fill();
+  });
+  mctx.restore();
+
+  // Punch out eyes, eyebrows, and lips so features stay crisp
+  mctx.save();
+  mctx.globalCompositeOperation = 'destination-out';
+  mctx.fillStyle = '#000000';
+  mctx.strokeStyle = '#000000';
+  mctx.lineJoin = 'round';
+  mctx.lineWidth = featurePad * 2;
+  mctx.filter = `blur(${Math.max(2, Math.round(feather * 0.45))}px)`;
+  faces.forEach((lm) => {
+    [LEFT_EYE, RIGHT_EYE, LEFT_EYEBROW, RIGHT_EYEBROW, LIPS].forEach((group) => {
+      tracePolygon(mctx, lm, group, width, height);
+      mctx.fill();
+      mctx.stroke();
+    });
+  });
+  mctx.restore();
+
+  return mask;
+}
+
+/**
+ * Apply skin-masked smoothing (磨皮), conservative auto-blemish dampening (自動去斑),
+ * and warm-white brightening (美白) strictly inside the detected skin regions.
+ */
+export function applySkinMaskBeauty(ctx, sourceCanvas, faces, beauty, filterStr, drawRect) {
+  if (!faces || faces.length === 0) return;
+  const { smooth = 0, whiten = 0, autoBlemish = false } = beauty;
+  if (smooth <= 0 && whiten <= 0 && !autoBlemish) return;
+
+  const w = Math.max(1, Math.round(drawRect.w));
+  const h = Math.max(1, Math.round(drawRect.h));
+  const dx = drawRect.x;
+  const dy = drawRect.y;
+
+  const skinMask = buildSkinMaskCanvas(faces, w, h);
+
+  // 1. 磨皮 — Feathered skin-masked bilateral-like soft blur
+  if (smooth > 0) {
+    const blurPx = 1.6 + (smooth / 100) * 6.5;
+    const layer = document.createElement('canvas');
+    layer.width = w;
+    layer.height = h;
+    const lctx = layer.getContext('2d');
+
+    lctx.save();
+    lctx.filter = `${filterStr ? `${filterStr} ` : ''}blur(${blurPx.toFixed(1)}px)`;
+    lctx.drawImage(sourceCanvas, 0, 0, w, h);
+    lctx.restore();
+
+    lctx.save();
+    lctx.globalCompositeOperation = 'destination-in';
+    lctx.drawImage(skinMask, 0, 0);
+    lctx.restore();
+
+    ctx.save();
+    ctx.globalAlpha = Math.min(0.82, smooth / 100 * 0.78);
+    ctx.drawImage(layer, dx, dy, drawRect.w, drawRect.h);
+    ctx.restore();
+  }
+
+  // 2. 自動去斑 — Conservative localized dark-spot suppression inside skin mask
+  if (autoBlemish) {
+    const scale = Math.min(1, 640 / Math.max(w, h));
+    const sw = Math.max(1, Math.round(w * scale));
+    const sh = Math.max(1, Math.round(h * scale));
+
+    const origSmall = document.createElement('canvas');
+    origSmall.width = sw;
+    origSmall.height = sh;
+    const octx = origSmall.getContext('2d');
+    octx.drawImage(ctx.canvas, dx, dy, drawRect.w, drawRect.h, 0, 0, sw, sh);
+
+    const blurSmall = document.createElement('canvas');
+    blurSmall.width = sw;
+    blurSmall.height = sh;
+    const bctx = blurSmall.getContext('2d');
+    bctx.filter = `blur(${Math.max(3, Math.round(Math.min(sw, sh) * 0.018))}px)`;
+    bctx.drawImage(origSmall, 0, 0);
+    bctx.filter = 'none';
+
+    const maskSmall = document.createElement('canvas');
+    maskSmall.width = sw;
+    maskSmall.height = sh;
+    const msctx = maskSmall.getContext('2d');
+    msctx.drawImage(skinMask, 0, 0, sw, sh);
+
+    try {
+      const origData = octx.getImageData(0, 0, sw, sh);
+      const blurData = bctx.getImageData(0, 0, sw, sh);
+      const maskData = msctx.getImageData(0, 0, sw, sh);
+      const od = origData.data;
+      const bd = blurData.data;
+      const md = maskData.data;
+      const out = new Uint8ClampedArray(od.length);
+
+      for (let i = 0; i < od.length; i += 4) {
+        const maskAlpha = md[i + 3] / 255;
+        if (maskAlpha < 0.15) continue;
+
+        const lumO = od[i] * 0.299 + od[i + 1] * 0.587 + od[i + 2] * 0.114;
+        const lumB = bd[i] * 0.299 + bd[i + 1] * 0.587 + bd[i + 2] * 0.114;
+        const diff = lumB - lumO;
+
+        // Only lift localized darker spots within a conservative range so moles/features stay natural
+        if (diff > 7 && diff < 56) {
+          const strength = Math.min(0.68, ((diff - 7) / 36) * 0.68) * maskAlpha;
+          out[i] = bd[i];
+          out[i + 1] = bd[i + 1];
+          out[i + 2] = bd[i + 2];
+          out[i + 3] = Math.round(strength * 255);
+        }
+      }
+
+      const patchCanvas = document.createElement('canvas');
+      patchCanvas.width = sw;
+      patchCanvas.height = sh;
+      patchCanvas.getContext('2d').putImageData(new ImageData(out, sw, sh), 0, 0);
+
+      ctx.save();
+      ctx.drawImage(patchCanvas, dx, dy, drawRect.w, drawRect.h);
+      ctx.restore();
+    } catch {
+      // Ignore pixel access errors if canvas is tainted
+    }
+  }
+
+  // 3. 美白 — Skin-masked warm-white brightness lift (won't wash out hair/backdrop)
+  if (whiten > 0) {
+    const tint = document.createElement('canvas');
+    tint.width = w;
+    tint.height = h;
+    const tctx = tint.getContext('2d');
+    tctx.fillStyle = '#FFF9F4';
+    tctx.fillRect(0, 0, w, h);
+    tctx.globalCompositeOperation = 'destination-in';
+    tctx.drawImage(skinMask, 0, 0);
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'soft-light';
+    ctx.globalAlpha = Math.min(0.65, (whiten / 100) * 0.62);
+    ctx.drawImage(tint, dx, dy, drawRect.w, drawRect.h);
+    ctx.restore();
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    ctx.globalAlpha = Math.min(0.18, (whiten / 100) * 0.16);
+    ctx.drawImage(tint, dx, dy, drawRect.w, drawRect.h);
+    ctx.restore();
+  }
+}
+
+/* ============================================================
+   WebGL Local Face Warp (瘦臉 / 拉皮緊緻 / 大眼)
+   ============================================================ */
+const MAX_WARPS = 24;
+
+const VERTEX_SHADER_SRC = `
+  attribute vec2 a_pos;
+  varying vec2 v_uv;
+  void main() {
+    gl_Position = vec4(a_pos, 0.0, 1.0);
+    // Flip Y so UV (0,0) aligns with top-left canvas/MediaPipe coordinates
+    v_uv = vec2(a_pos.x * 0.5 + 0.5, 1.0 - (a_pos.y * 0.5 + 0.5));
+  }
+`;
+
+const FRAGMENT_SHADER_SRC = `
+  precision mediump float;
+  varying vec2 v_uv;
+  uniform sampler2D u_tex;
+  uniform float u_aspect;
+  uniform int u_count;
+  // xy = center UV, z = radius (normalized height units), w = mode (0 = directional push, 1 = radial enlarge)
+  uniform vec4 u_posRadius[${MAX_WARPS}];
+  // mode 0: xy = displacement vector in UV space; mode 1: x = strength
+  uniform vec2 u_delta[${MAX_WARPS}];
+
+  void main() {
+    vec2 uv = v_uv;
+    for (int i = 0; i < ${MAX_WARPS}; i++) {
+      if (i >= u_count) break;
+      vec4 pr = u_posRadius[i];
+      vec2 center = pr.xy;
+      float r = pr.z;
+      float mode = pr.w;
+      if (r <= 0.0001) continue;
+
+      vec2 diff = (uv - center) * vec2(u_aspect, 1.0);
+      float dist2 = dot(diff, diff);
+      float r2 = r * r;
+      if (dist2 < r2) {
+        float t = 1.0 - dist2 / r2;
+        float k = t * t;
+        if (mode > 0.5) {
+          float strength = u_delta[i].x;
+          uv -= (uv - center) * (k * strength);
+        } else {
+          uv -= u_delta[i] * k;
+        }
+      }
+    }
+    gl_FragColor = texture2D(u_tex, clamp(uv, 0.0, 1.0));
+  }
+`;
+
+let glResources = null;
+
+function getWebGLResources() {
+  if (glResources) return glResources;
+  const glCanvas = document.createElement('canvas');
+  const gl = glCanvas.getContext('webgl', { premultipliedAlpha: false, preserveDrawingBuffer: true });
+  if (!gl) return null;
+
+  const compile = (type, src) => {
+    const shader = gl.createShader(type);
+    gl.shaderSource(shader, src);
+    gl.compileShader(shader);
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+      console.warn('WebGL shader compile error:', gl.getShaderInfoLog(shader));
+      gl.deleteShader(shader);
+      return null;
+    }
+    return shader;
+  };
+
+  const vs = compile(gl.VERTEX_SHADER, VERTEX_SHADER_SRC);
+  const fs = compile(gl.FRAGMENT_SHADER, FRAGMENT_SHADER_SRC);
+  if (!vs || !fs) return null;
+
+  const program = gl.createProgram();
+  gl.attachShader(program, vs);
+  gl.attachShader(program, fs);
+  gl.linkProgram(program);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+    console.warn('WebGL program link error:', gl.getProgramInfoLog(program));
+    return null;
+  }
+
+  const posBuf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
+    -1, -1, 1, -1, -1, 1,
+    -1, 1, 1, -1, 1, 1
+  ]), gl.STATIC_DRAW);
+
+  const aPos = gl.getAttribLocation(program, 'a_pos');
+  gl.enableVertexAttribArray(aPos);
+  gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+
+  const texture = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+
+  glResources = {
+    canvas: glCanvas,
+    gl,
+    program,
+    texture,
+    uTex: gl.getUniformLocation(program, 'u_tex'),
+    uAspect: gl.getUniformLocation(program, 'u_aspect'),
+    uCount: gl.getUniformLocation(program, 'u_count'),
+    uPosRadius: gl.getUniformLocation(program, 'u_posRadius'),
+    uDelta: gl.getUniformLocation(program, 'u_delta')
+  };
+  return glResources;
+}
+
+function distAspect(a, b, aspect) {
+  return Math.hypot((a.x - b.x) * aspect, a.y - b.y);
+}
+
+/**
+ * Apply GPU-accelerated WebGL local face warping (瘦臉, 拉皮緊緻, 大眼) onto `canvas`.
+ */
+export function applyFaceWarpWebGL(canvas, faces, beauty, drawRect) {
+  if (!faces || faces.length === 0) return;
+  const slim = beauty.slim || 0;
+  const lift = beauty.lift || 0;
+  const eye = beauty.eye || 0;
+  if (slim <= 0 && lift <= 0 && eye <= 0) return;
+
+  const res = getWebGLResources();
+  if (!res) return;
+
+  const cw = canvas.width;
+  const ch = canvas.height;
+  if (cw === 0 || ch === 0) return;
+
+  const aspect = cw / ch;
+  const toCanvasUV = (pt) => ({
+    x: (drawRect.x + pt.x * drawRect.w) / cw,
+    y: (drawRect.y + pt.y * drawRect.h) / ch
+  });
+
+  const posRadius = new Float32Array(MAX_WARPS * 4);
+  const delta = new Float32Array(MAX_WARPS * 2);
+  let count = 0;
+
+  const pushOp = (cx, cy, r, mode, dx, dy) => {
+    if (count >= MAX_WARPS || r <= 0.0001) return;
+    posRadius[count * 4] = cx;
+    posRadius[count * 4 + 1] = cy;
+    posRadius[count * 4 + 2] = r;
+    posRadius[count * 4 + 3] = mode;
+    delta[count * 2] = dx;
+    delta[count * 2 + 1] = dy;
+    count += 1;
+  };
+
+  faces.forEach((lm) => {
+    const leftCheekEdge = toCanvasUV(lm[234]);
+    const rightCheekEdge = toCanvasUV(lm[454]);
+    const faceWidth = Math.max(0.02, distAspect(leftCheekEdge, rightCheekEdge, aspect));
+
+    const forehead = toCanvasUV(lm[10]);
+    const chin = toCanvasUV(lm[152]);
+    const noseTip = toCanvasUV(lm[1]);
+    const centerLineX = (noseTip.x + chin.x) * 0.5;
+
+    // Face-aligned up vector for accurate lift even on tilted heads
+    const upRawX = forehead.x - chin.x;
+    const upRawY = forehead.y - chin.y;
+    const upLen = Math.hypot(upRawX, upRawY) || 1;
+    const upX = upRawX / upLen;
+    const upY = upRawY / upLen;
+
+    // 1. 大眼 (Radial enlarge centered on each eye)
+    if (eye > 0) {
+      const eyePairs = [[33, 133], [362, 263]];
+      const eyeStrength = (eye / 100) * 0.28;
+      eyePairs.forEach(([outerIdx, innerIdx]) => {
+        const p1 = toCanvasUV(lm[outerIdx]);
+        const p2 = toCanvasUV(lm[innerIdx]);
+        const ecx = (p1.x + p2.x) * 0.5;
+        const ecy = (p1.y + p2.y) * 0.5;
+        const eyeWidth = Math.max(0.01, distAspect(p1, p2, aspect));
+        pushOp(ecx, ecy, eyeWidth * 1.15, 1.0, eyeStrength, 0);
+      });
+    }
+
+    // 2. 瘦臉 (Jawline inward push toward centerline)
+    if (slim > 0) {
+      const jawIndices = [58, 172, 288, 397];
+      const slimStrength = (slim / 100) * 0.13;
+      const radius = faceWidth * 0.36;
+      jawIndices.forEach((idx) => {
+        const pt = toCanvasUV(lm[idx]);
+        const dirX = centerLineX - pt.x;
+        const dirY = (chin.y - pt.y) * 0.18;
+        pushOp(pt.x, pt.y, radius, 0.0, dirX * slimStrength, dirY * slimStrength);
+      });
+    }
+
+    // 3. 拉皮緊緻 (Lower cheek upward & slightly inward + subtle outer-eye lift)
+    if (lift > 0) {
+      const cheekIndices = [132, 361, 136, 365];
+      const liftAmount = (lift / 100) * 0.10 * faceWidth;
+      const radius = faceWidth * 0.34;
+      cheekIndices.forEach((idx) => {
+        const pt = toCanvasUV(lm[idx]);
+        const inwardX = (centerLineX - pt.x) * (lift / 100) * 0.06;
+        pushOp(pt.x, pt.y, radius, 0.0, upX * liftAmount + inwardX, upY * liftAmount);
+      });
+
+      // Subtle outer-eye / temple lift
+      [33, 263].forEach((idx) => {
+        const pt = toCanvasUV(lm[idx]);
+        pushOp(pt.x, pt.y, faceWidth * 0.18, 0.0, upX * liftAmount * 0.42, upY * liftAmount * 0.42);
+      });
+    }
+  });
+
+  if (count === 0) return;
+
+  const { gl, canvas: glCanvas, program, texture } = res;
+  if (glCanvas.width !== cw || glCanvas.height !== ch) {
+    glCanvas.width = cw;
+    glCanvas.height = ch;
+    gl.viewport(0, 0, cw, ch);
+  }
+
+  gl.useProgram(program);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
+
+  gl.uniform1i(res.uTex, 0);
+  gl.uniform1f(res.uAspect, aspect);
+  gl.uniform1i(res.uCount, count);
+  gl.uniform4fv(res.uPosRadius, posRadius);
+  gl.uniform2fv(res.uDelta, delta);
+
+  gl.drawArrays(gl.TRIANGLES, 0, 6);
+
+  const ctx = canvas.getContext('2d');
+  ctx.save();
+  ctx.clearRect(0, 0, cw, ch);
+  ctx.drawImage(glCanvas, 0, 0);
+  ctx.restore();
+}
+
+/* ============================================================
+   Optional Landmark Contours Preview Overlay
+   ============================================================ */
+export function drawFaceLandmarksOverlay(ctx, faces, drawRect) {
+  if (!faces || faces.length === 0) return;
+  const groups = [
+    { indices: FACE_OVAL, color: 'rgba(255, 248, 245, 0.85)', width: 2 },
+    { indices: LEFT_EYE, color: 'rgba(253, 173, 154, 0.95)', width: 2 },
+    { indices: RIGHT_EYE, color: 'rgba(253, 173, 154, 0.95)', width: 2 },
+    { indices: LEFT_EYEBROW, color: 'rgba(255, 215, 150, 0.9)', width: 1.8 },
+    { indices: RIGHT_EYEBROW, color: 'rgba(255, 215, 150, 0.9)', width: 1.8 },
+    { indices: LIPS, color: 'rgba(140, 78, 63, 0.95)', width: 2 }
+  ];
+
+  ctx.save();
+  ctx.translate(drawRect.x, drawRect.y);
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+
+  faces.forEach((lm) => {
+    groups.forEach(({ indices, color, width }) => {
+      tracePolygon(ctx, lm, indices, drawRect.w, drawRect.h);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = Math.max(1.5, width * (Math.min(drawRect.w, drawRect.h) / 900));
+      ctx.stroke();
+    });
+  });
+
+  ctx.restore();
+}

@@ -3,6 +3,13 @@
    Pure client-side HTML5 Canvas engine (zero dependencies)
    ============================================================ */
 
+import {
+  detectFaces,
+  applySkinMaskBeauty,
+  applyFaceWarpWebGL,
+  drawFaceLandmarksOverlay
+} from './face-beauty.js';
+
 const TOOL_META = {
   crop: { label: '裁切', icon: 'crop', badge: '裁切與旋轉' },
   filter: { label: '濾鏡', icon: 'photo_filter', badge: '濾鏡即時預覽' },
@@ -114,7 +121,13 @@ const state = {
     watermark: 'Lumina Studio'
   },
   deferredInstallPrompt: null,
-  toastTimer: null
+  toastTimer: null,
+  detectedFaces: [],
+  faceStatus: 'idle', // 'idle' | 'loading' | 'ready' | 'none' | 'error'
+  faceCacheKey: '',
+  showLandmarks: false,
+  sourceVersion: 0,
+  exporting: false
 };
 
 // DOM references
@@ -446,6 +459,11 @@ function loadImageFile(file) {
       c.getContext('2d').drawImage(img, 0, 0, w, h);
 
       state.sourceCanvas = c;
+      state.sourceVersion += 1;
+      state.detectedFaces = [];
+      state.faceCacheKey = '';
+      state.faceStatus = 'idle';
+      state.showLandmarks = false;
       state.imageName = file.name;
       state.params = DEFAULT_PARAMS();
       state.history = [];
@@ -473,12 +491,60 @@ function getRatioValue(ratioStr) {
   return map[ratioStr] || null;
 }
 
-function buildFilterString() {
+function updateStageHint() {
+  if (!dom['stage-hint']) return;
+  if (state.faceStatus === 'loading') {
+    dom['stage-hint'].textContent = 'AI 人臉偵測中...';
+  } else if (state.faceStatus === 'ready') {
+    dom['stage-hint'].textContent = `已偵測 ${state.detectedFaces.length} 張人臉（468+ 特徵點）`;
+  } else if (state.faceStatus === 'none') {
+    dom['stage-hint'].textContent = '未偵測到真實人臉（匯入真人照片即可啟用 468 點精準美顏）';
+  } else if (state.faceStatus === 'error') {
+    dom['stage-hint'].textContent = 'AI 人臉模型載入失敗（使用基礎美顏模式）';
+  } else {
+    dom['stage-hint'].textContent = '可直接拖曳圖片至畫布匯入';
+  }
+}
+
+async function runFaceDetection(workCanvas, cacheKey) {
+  if (cacheKey === state.faceCacheKey) return;
+  state.faceCacheKey = cacheKey;
+  state.faceStatus = 'loading';
+  updateStageHint();
+  if (state.activeTool === 'beauty') renderInspector();
+
+  // Copy pixels into a stable canvas in case workCanvas is reused
+  const snap = document.createElement('canvas');
+  snap.width = workCanvas.width;
+  snap.height = workCanvas.height;
+  snap.getContext('2d').drawImage(workCanvas, 0, 0);
+
+  try {
+    const faces = await detectFaces(snap);
+    if (state.faceCacheKey !== cacheKey) return;
+    state.detectedFaces = faces;
+    state.faceStatus = faces.length > 0 ? 'ready' : 'none';
+    if (faces.length === 0) state.showLandmarks = false;
+  } catch {
+    if (state.faceCacheKey !== cacheKey) return;
+    state.detectedFaces = [];
+    state.faceStatus = 'error';
+    state.showLandmarks = false;
+  }
+
+  updateStageHint();
+  if (state.activeTool === 'beauty') renderInspector();
+  renderCanvas();
+}
+
+function buildFilterString(useSkinMask = false) {
   const a = state.params.adjust;
   const b = state.params.beauty;
-  const bright = 1 + (a.brightness + a.exposure * 0.8 + b.whiten * 0.32) / 100;
-  const contrast = 1 + (a.contrast + b.lift * 0.1) / 100;
-  const sat = 1 + (a.saturation - b.whiten * 0.08) / 100;
+  const whitenBoost = useSkinMask ? 0 : b.whiten * 0.32;
+  const satOffset = useSkinMask ? 0 : b.whiten * 0.08;
+  const bright = 1 + (a.brightness + a.exposure * 0.8 + whitenBoost) / 100;
+  const contrast = 1 + (a.contrast + (useSkinMask ? 0 : b.lift * 0.1)) / 100;
+  const sat = 1 + (a.saturation - satOffset) / 100;
   const parts = [
     `brightness(${Math.max(0.2, bright).toFixed(3)})`,
     `contrast(${Math.max(0.2, contrast).toFixed(3)})`,
@@ -653,8 +719,17 @@ function renderCanvas() {
     ctx.fillRect(0, 0, outW, outH);
   }
 
-  // Filter + Adjust + Beauty Whitening pass
-  const filterStr = buildFilterString();
+  // Trigger async MediaPipe face detection when source or crop/orientation changes
+  const faceKey = `${state.sourceVersion}|${ratio}|${rotate}|${flipX}`;
+  if (!state.exporting && faceKey !== state.faceCacheKey) {
+    runFaceDetection(work, faceKey);
+  }
+
+  const hasFaces = state.detectedFaces.length > 0;
+  const drawRect = { x: drawX, y: drawY, w: drawW, h: drawH };
+
+  // Filter + Adjust (+ global whitening only when no skin mask is available)
+  const filterStr = buildFilterString(hasFaces);
   const filterStrength = state.params.filter.id === 'none' ? 1 : state.params.filter.intensity / 100;
 
   // Draw base un-filtered image first (for blending filter intensity)
@@ -665,47 +740,52 @@ function renderCanvas() {
   ctx.drawImage(work, drawX, drawY, drawW, drawH);
   ctx.restore();
 
-  // Subtle beauty skin smoothing (soft blur overlay blend)
   const b = state.params.beauty;
-  if (b.smooth > 0 || b.autoBlemish) {
-    const smoothAlpha = Math.min(0.55, (b.smooth + (b.autoBlemish ? 18 : 0)) / 145);
-    const blurPx = 2 + (b.smooth / 100) * 6;
-    ctx.save();
-    ctx.globalAlpha = smoothAlpha;
-    ctx.filter = `${filterStr} blur(${blurPx.toFixed(1)}px)`;
-    ctx.drawImage(work, drawX, drawY, drawW, drawH);
-    ctx.restore();
-  }
-
-  // Beauty subtle slim / lift / eye preview geometry (gentle center pinch/expand illusion)
-  if (b.slim > 0 || b.lift > 0) {
-    const scaleX = 1 - b.slim * 0.00055;
-    const scaleY = 1 + b.lift * 0.00035;
-    if (Math.abs(1 - scaleX) > 0.001 || Math.abs(1 - scaleY) > 0.001) {
-      const snap = document.createElement('canvas');
-      snap.width = outW;
-      snap.height = outH;
-      snap.getContext('2d').drawImage(canvas, 0, 0);
+  if (hasFaces) {
+    // Precision MediaPipe skin-mask beauty (avoids eyes, eyebrows, lips)
+    applySkinMaskBeauty(ctx, work, state.detectedFaces, b, filterStr, drawRect);
+    // GPU-accelerated WebGL local face warp (瘦臉 / 拉皮緊緻 / 大眼)
+    applyFaceWarpWebGL(canvas, state.detectedFaces, b, drawRect);
+  } else {
+    // Basic fallback for vector demo artwork / non-face photos
+    if (b.smooth > 0 || b.autoBlemish) {
+      const smoothAlpha = Math.min(0.55, (b.smooth + (b.autoBlemish ? 18 : 0)) / 145);
+      const blurPx = 2 + (b.smooth / 100) * 6;
       ctx.save();
-      ctx.fillStyle = (socialPreset && socialPreset.ratio) ? state.params.social.bgColor : '#F3F2F0';
-      ctx.translate(outW / 2, outH / 2);
-      ctx.scale(scaleX, scaleY);
-      ctx.drawImage(snap, -outW / 2, -outH / 2);
+      ctx.globalAlpha = smoothAlpha;
+      ctx.filter = `${filterStr} blur(${blurPx.toFixed(1)}px)`;
+      ctx.drawImage(work, drawX, drawY, drawW, drawH);
       ctx.restore();
     }
-  }
 
-  // Subtle eye brightening highlight if eye slider > 0
-  if (b.eye > 0) {
-    ctx.save();
-    ctx.globalCompositeOperation = 'soft-light';
-    ctx.globalAlpha = b.eye / 220;
-    const rg = ctx.createRadialGradient(outW * 0.5, outH * 0.41, 20, outW * 0.5, outH * 0.41, Math.min(outW, outH) * 0.22);
-    rg.addColorStop(0, '#FFFFFF');
-    rg.addColorStop(1, 'rgba(255,255,255,0)');
-    ctx.fillStyle = rg;
-    ctx.fillRect(0, 0, outW, outH);
-    ctx.restore();
+    if (b.slim > 0 || b.lift > 0) {
+      const scaleX = 1 - b.slim * 0.00055;
+      const scaleY = 1 + b.lift * 0.00035;
+      if (Math.abs(1 - scaleX) > 0.001 || Math.abs(1 - scaleY) > 0.001) {
+        const snap = document.createElement('canvas');
+        snap.width = outW;
+        snap.height = outH;
+        snap.getContext('2d').drawImage(canvas, 0, 0);
+        ctx.save();
+        ctx.fillStyle = (socialPreset && socialPreset.ratio) ? state.params.social.bgColor : '#F3F2F0';
+        ctx.translate(outW / 2, outH / 2);
+        ctx.scale(scaleX, scaleY);
+        ctx.drawImage(snap, -outW / 2, -outH / 2);
+        ctx.restore();
+      }
+    }
+
+    if (b.eye > 0) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'soft-light';
+      ctx.globalAlpha = b.eye / 220;
+      const rg = ctx.createRadialGradient(outW * 0.5, outH * 0.41, 20, outW * 0.5, outH * 0.41, Math.min(outW, outH) * 0.22);
+      rg.addColorStop(0, '#FFFFFF');
+      rg.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = rg;
+      ctx.fillRect(0, 0, outW, outH);
+      ctx.restore();
+    }
   }
 
   // Manual spot healing (radial neighboring color patch)
@@ -792,6 +872,11 @@ function renderCanvas() {
     ctx.restore();
   });
 
+  // Optional facial landmarks contour preview (never baked into exports)
+  if (hasFaces && state.showLandmarks && state.activeTool === 'beauty' && !state.exporting) {
+    drawFaceLandmarksOverlay(ctx, state.detectedFaces, drawRect);
+  }
+
   // Apply CSS zoom preview
   canvas.style.transform = `scale(${state.zoom})`;
   canvas.classList.toggle('cursor-crosshair', state.activeTool === 'mosaic' || (state.activeTool === 'beauty' && state.params.beauty.manualSpot));
@@ -847,8 +932,27 @@ function renderInspector() {
   const p = state.params;
 
   if (state.activeTool === 'beauty') {
+    let faceBanner = '尚未偵測到真人臉 · 請匯入真人照片';
+    let faceIcon = 'face_retouching_off';
+    if (state.faceStatus === 'loading') {
+      faceBanner = 'AI 人臉偵測中（MediaPipe 468+ 點）...';
+      faceIcon = 'hourglass_top';
+    } else if (state.faceStatus === 'ready') {
+      faceBanner = `已偵測 ${state.detectedFaces.length} 張人臉 · 468+ 特徵點精準模式`;
+      faceIcon = 'face';
+    } else if (state.faceStatus === 'error') {
+      faceBanner = 'AI 模型載入失敗 · 暫以基礎模式預覽';
+      faceIcon = 'cloud_off';
+    }
+    const landmarkDisabled = state.detectedFaces.length === 0;
     body.innerHTML = `
       <div class="control-group">
+        <div class="list-item">
+          <span class="toggle-card-title">
+            <span class="material-symbols-outlined ${state.faceStatus === 'ready' ? 'accent-icon' : 'muted-icon'}" aria-hidden="true">${faceIcon}</span>
+            <span>${faceBanner}</span>
+          </span>
+        </div>
         ${sliderHtml({ key: 'beauty.smooth', label: '磨皮', value: p.beauty.smooth })}
         ${sliderHtml({ key: 'beauty.whiten', label: '美白', value: p.beauty.whiten })}
         ${sliderHtml({ key: 'beauty.lift', label: '拉皮緊緻', value: p.beauty.lift })}
@@ -856,9 +960,19 @@ function renderInspector() {
         ${sliderHtml({ key: 'beauty.eye', label: '大眼', value: p.beauty.eye })}
       </div>
       <div class="control-group">
-        <span class="section-label">瑕疵修復</span>
+        <span class="section-label">瑕疵修復與偵測</span>
         ${toggleHtml({ key: 'beauty.autoBlemish', icon: 'auto_fix_high', title: '自動去斑', desc: '柔和淡化細小斑點與膚色不均', checked: p.beauty.autoBlemish })}
         ${toggleHtml({ key: 'beauty.manualSpot', icon: 'touch_app', title: '手動點選去斑', desc: '開啟後點擊畫布瑕疵處修補', checked: p.beauty.manualSpot })}
+        <div class="toggle-card" id="landmarks-toggle-card" ${landmarkDisabled ? 'style="opacity:0.5;cursor:not-allowed;"' : ''}>
+          <div class="toggle-card-info">
+            <div class="toggle-card-title">
+              <span class="material-symbols-outlined ${state.showLandmarks && !landmarkDisabled ? 'accent-icon' : 'muted-icon'}" aria-hidden="true">grid_on</span>
+              <span>顯示人臉特徵點</span>
+            </div>
+            <span class="toggle-card-desc">${landmarkDisabled ? '匯入真人照片偵測成功後可檢視' : '預覽臉部輪廓與五官遮罩範圍'}</span>
+          </div>
+          <button type="button" class="switch" role="switch" aria-checked="${state.showLandmarks && !landmarkDisabled}" ${landmarkDisabled ? 'disabled' : ''}></button>
+        </div>
         ${p.spots.length > 0 ? `<button type="button" class="btn btn-secondary btn-xs" id="clear-spots-btn">清除手動修補點 (${p.spots.length})</button>` : ''}
       </div>
     `;
@@ -1118,7 +1232,16 @@ function bindInspectorEvents() {
     });
   });
 
-  // Beauty clear spots
+  // Beauty clear spots & landmarks preview toggle
+  const landmarksCard = body.querySelector('#landmarks-toggle-card');
+  if (landmarksCard && state.detectedFaces.length > 0) {
+    landmarksCard.addEventListener('click', (e) => {
+      e.preventDefault();
+      state.showLandmarks = !state.showLandmarks;
+      renderInspector();
+      renderCanvas();
+    });
+  }
   const clearSpotsBtn = body.querySelector('#clear-spots-btn');
   if (clearSpotsBtn) {
     clearSpotsBtn.addEventListener('click', () => {
@@ -1568,8 +1691,10 @@ function downloadCanvasImage() {
   const rawName = dom['export-filename'].value.trim() || 'lumina-edited';
   const prevComparing = state.comparing;
   state.comparing = false;
+  state.exporting = true;
   renderCanvas();
   dom['editor-canvas'].toBlob((blob) => {
+    state.exporting = false;
     state.comparing = prevComparing;
     renderCanvas();
     if (!blob) {
