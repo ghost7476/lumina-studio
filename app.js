@@ -385,6 +385,7 @@ const dom = {};
 
 function cacheDom() {
   const ids = [
+    'brand-menu-btn', 'brand-popover', 'mobile-pwa-btn', 'mobile-pwa-text',
     'image-file-input', 'pwa-status-btn', 'pwa-status-text',
     'undo-btn', 'redo-btn', 'compare-btn', 'inspector-toggle-btn',
     'theme-btn', 'theme-popover', 'export-btn',
@@ -2505,21 +2506,34 @@ function setupPWA() {
     state.deferredInstallPrompt = e;
     dom['pwa-status-text'].textContent = '安裝 App';
     dom['pwa-status-btn'].title = '點擊將 Lumina Studio 安裝到桌面或主畫面';
+    if (dom['mobile-pwa-text']) {
+      dom['mobile-pwa-text'].textContent = '安裝 Lumina Studio App';
+    }
   });
 
-  dom['pwa-status-btn'].addEventListener('click', async () => {
+  const handlePwaInstallClick = async () => {
     if (!state.deferredInstallPrompt) {
-      showToast('已支援離線快取，可從瀏覽器選單加到主畫面');
+      showToast('已支援離線快取；手機可從瀏覽器「分享／選單」→「加入主畫面」安裝');
       return;
     }
     state.deferredInstallPrompt.prompt();
     const res = await state.deferredInstallPrompt.userChoice;
     if (res.outcome === 'accepted') {
       dom['pwa-status-text'].textContent = '已安裝';
+      if (dom['mobile-pwa-text']) dom['mobile-pwa-text'].textContent = '已安裝';
       showToast('Lumina Studio 已安裝完成');
     }
     state.deferredInstallPrompt = null;
-  });
+    if (dom['brand-popover']) {
+      dom['brand-popover'].hidden = true;
+      dom['brand-menu-btn'].setAttribute('aria-expanded', 'false');
+    }
+  };
+
+  dom['pwa-status-btn'].addEventListener('click', handlePwaInstallClick);
+  if (dom['mobile-pwa-btn']) {
+    dom['mobile-pwa-btn'].addEventListener('click', handlePwaInstallClick);
+  }
 }
 
 /* ============================================================
@@ -2594,12 +2608,30 @@ function bindGlobalEvents() {
     dom['inspector-panel'].classList.toggle('sheet-collapsed');
   });
 
+  // Brand icon popover (App name & PWA install button)
+  if (dom['brand-menu-btn'] && dom['brand-popover']) {
+    dom['brand-menu-btn'].addEventListener('click', (e) => {
+      e.stopPropagation();
+      const open = dom['brand-popover'].hidden;
+      dom['brand-popover'].hidden = !open;
+      dom['brand-menu-btn'].setAttribute('aria-expanded', String(open));
+      if (open && !dom['theme-popover'].hidden) {
+        dom['theme-popover'].hidden = true;
+        dom['theme-btn'].setAttribute('aria-expanded', 'false');
+      }
+    });
+  }
+
   // Theme popover
   dom['theme-btn'].addEventListener('click', (e) => {
     e.stopPropagation();
     const open = dom['theme-popover'].hidden;
     dom['theme-popover'].hidden = !open;
     dom['theme-btn'].setAttribute('aria-expanded', String(open));
+    if (open && dom['brand-popover'] && !dom['brand-popover'].hidden) {
+      dom['brand-popover'].hidden = true;
+      dom['brand-menu-btn'].setAttribute('aria-expanded', 'false');
+    }
   });
   document.querySelectorAll('.theme-option').forEach((opt) => {
     opt.addEventListener('click', () => {
@@ -2612,6 +2644,10 @@ function bindGlobalEvents() {
     if (!dom['theme-popover'].hidden && !dom['theme-popover'].contains(e.target) && !dom['theme-btn'].contains(e.target)) {
       dom['theme-popover'].hidden = true;
       dom['theme-btn'].setAttribute('aria-expanded', 'false');
+    }
+    if (dom['brand-popover'] && !dom['brand-popover'].hidden && !dom['brand-popover'].contains(e.target) && !dom['brand-menu-btn'].contains(e.target)) {
+      dom['brand-popover'].hidden = true;
+      dom['brand-menu-btn'].setAttribute('aria-expanded', 'false');
     }
   });
 
@@ -2671,6 +2707,10 @@ function bindGlobalEvents() {
     } else if (e.key === 'Escape') {
       closeExportModal();
       dom['theme-popover'].hidden = true;
+      if (dom['brand-popover']) {
+        dom['brand-popover'].hidden = true;
+        dom['brand-menu-btn'].setAttribute('aria-expanded', 'false');
+      }
     }
   });
   window.addEventListener('keyup', (e) => {

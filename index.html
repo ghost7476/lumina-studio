@@ -16,18 +16,36 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Alata&family=Instrument+Sans:wght@400;500;600;700&family=Noto+Sans+TC:wght@400;500;600;700&family=Red+Hat+Mono:wght@500&display=swap" rel="stylesheet">
   <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200&display=block" rel="stylesheet">
-  <link rel="stylesheet" href="./styles.css?v=14">
+  <link rel="stylesheet" href="./styles.css?v=15">
 </head>
 <body>
   <div class="app-shell">
     <!-- Top Studio Action Bar -->
     <header class="topbar">
       <div class="topbar-group topbar-left">
-        <div class="brand">
-          <div class="brand-mark" aria-hidden="true">
-            <span class="material-symbols-outlined">auto_awesome</span>
+        <div class="brand-menu-wrap">
+          <button id="brand-menu-btn" type="button" class="brand brand-btn" aria-expanded="false" aria-haspopup="true" title="關於 Lumina Studio 與 PWA 安裝">
+            <div class="brand-mark" aria-hidden="true">
+              <span class="material-symbols-outlined">auto_awesome</span>
+            </div>
+            <span class="brand-name">Lumina Studio</span>
+          </button>
+          <div id="brand-popover" class="brand-popover" hidden>
+            <div class="brand-popover-head">
+              <div class="brand-mark" aria-hidden="true">
+                <span class="material-symbols-outlined">auto_awesome</span>
+              </div>
+              <div class="brand-popover-meta">
+                <strong>Lumina Studio</strong>
+                <span>離線修圖工作室 · PWA</span>
+              </div>
+            </div>
+            <button id="mobile-pwa-btn" type="button" class="btn btn-primary btn-block">
+              <span class="material-symbols-outlined" aria-hidden="true">offline_pin</span>
+              <span id="mobile-pwa-text">離線就緒 · 安裝 App</span>
+            </button>
+            <p class="helper-text">可從瀏覽器「分享／選單」→「加入主畫面」安裝為獨立 App。</p>
           </div>
-          <span class="brand-name">Lumina Studio</span>
         </div>
 
         <div class="divider desktop-only" aria-hidden="true"></div>
@@ -321,6 +339,6 @@
   <!-- Toast Notification -->
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-  <script type="module" src="./app.js?v=14"></script>
+  <script type="module" src="./app.js?v=15"></script>
 </body>
 </html>

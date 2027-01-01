@@ -217,6 +217,65 @@ button:disabled {
   gap: 8px;
 }
 
+.brand-menu-wrap {
+  position: relative;
+}
+
+.brand-btn {
+  border: 0;
+  background: transparent;
+  padding: 2px;
+  border-radius: 10px;
+  transition: opacity 120ms ease-out, transform 120ms ease-out;
+}
+
+.brand-btn:hover {
+  opacity: 0.9;
+}
+
+.brand-btn:active {
+  transform: scale(0.96);
+}
+
+.brand-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  width: 244px;
+  padding: 12px;
+  border-radius: 14px;
+  background: var(--surface-lowest);
+  border: 1px solid var(--outline-variant);
+  box-shadow: var(--shadow-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  z-index: 60;
+}
+
+.brand-popover-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.brand-popover-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.brand-popover-meta strong {
+  font-family: 'Alata', 'Noto Sans TC', sans-serif;
+  font-size: 15px;
+  color: var(--on-surface);
+}
+
+.brand-popover-meta span {
+  font-size: 12px;
+  color: var(--on-surface-variant);
+}
+
 .brand-mark {
   width: 32px;
   height: 32px;
