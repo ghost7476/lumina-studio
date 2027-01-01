@@ -760,12 +760,13 @@ export function applyTargetedFaceRetouch(ctx, sourceCanvas, faces, beauty, filte
         if (ma < 0.15) continue;
         const lumO = od[i] * 0.299 + od[i + 1] * 0.587 + od[i + 2] * 0.114;
         const lumB = bd[i] * 0.299 + bd[i + 1] * 0.587 + bd[i + 2] * 0.114;
-        if (lumO > 176 && lumO - lumB > 6) {
-          const factor = Math.min(0.85, ((lumO - 176) / 60 + (lumO - lumB) / 40) * 0.55) * s * ma;
-          // Matte down toward slightly darkened local skin tone
-          out[i] = Math.round(bd[i] * 0.94);
-          out[i + 1] = Math.round(bd[i + 1] * 0.94);
-          out[i + 2] = Math.round(bd[i + 2] * 0.94);
+        const lumWeight = smoothstep(188, 238, lumO);
+        const diffWeight = smoothstep(6, 26, lumO - lumB);
+        const factor = Math.min(0.55, lumWeight * diffWeight * 0.55) * s * ma;
+        if (factor > 0.01) {
+          out[i] = Math.round(bd[i] * 0.98);
+          out[i + 1] = Math.round(bd[i + 1] * 0.98);
+          out[i + 2] = Math.round(bd[i + 2] * 0.98);
           out[i + 3] = Math.round(factor * 255);
         }
       }
@@ -775,6 +776,7 @@ export function applyTargetedFaceRetouch(ctx, sourceCanvas, faces, beauty, filte
       patch.height = sh;
       patch.getContext('2d').putImageData(new ImageData(out, sw, sh), 0, 0);
       ctx.save();
+      ctx.filter = 'blur(3px)';
       ctx.drawImage(patch, dx, dy, drawRect.w, drawRect.h);
       ctx.restore();
     } catch {

@@ -227,11 +227,11 @@ const BEAUTY_PRESETS = [
     }
   },
   {
-    id: 'gentleman',
-    name: '質感男神',
+    id: 'clean-matte',
+    name: '俐落質感',
     values: {
-      smooth: 18, whiten: 8, faceLight: 22, antiShine: 48,
-      darkCircles: 45, nasolabial: 25, contour: 32,
+      smooth: 18, whiten: 8, faceLight: 22, antiShine: 30,
+      darkCircles: 45, nasolabial: 25, contour: 22,
       slim: 15, lift: 15, eye: 0, slimNose: 0,
       eyeBrighten: 25, browEnhance: 42, blush: 0, lipTint: 0, teethWhiten: 20
     }
