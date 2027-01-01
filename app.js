@@ -228,7 +228,6 @@ const DEFAULT_PARAMS = () => ({
     slim: 0,
     eye: 0,
     slimNose: 0,
-    doubleEyelid: 0,
     autoBlemish: false,
     manualSpot: false,
     protectBg: true
@@ -1285,8 +1284,7 @@ function renderInspector() {
           ${sliderHtml({ key: 'beauty.lift', label: '拉皮緊緻', value: p.beauty.lift })}
           ${sliderHtml({ key: 'beauty.eye', label: '大眼', value: p.beauty.eye })}
           ${sliderHtml({ key: 'beauty.slimNose', label: '縮鼻翼', value: p.beauty.slimNose })}
-          ${sliderHtml({ key: 'beauty.doubleEyelid', label: '自然雙眼皮', value: p.beauty.doubleEyelid })}
-          <p class="helper-text">已限制變形幅度在自然範圍內，避免臉型過度拉尖。雙眼皮建議於正面、未戴眼鏡的照片使用效果最佳。</p>
+          <p class="helper-text">已限制變形幅度在自然範圍內，避免臉型過度拉尖。</p>
         </div>
         <div class="control-group">
           <span class="section-label">變形保護</span>
@@ -2036,7 +2034,7 @@ function resetCurrentTool() {
   if (tool === 'beauty') {
     state.params.beauty = {
     smooth: 0, whiten: 0, darkCircles: 0, nasolabial: 0, eyeBrighten: 0, blush: 0,
-    lift: 0, slim: 0, eye: 0, slimNose: 0, doubleEyelid: 0,
+    lift: 0, slim: 0, eye: 0, slimNose: 0,
     autoBlemish: false, manualSpot: false, protectBg: true
   };
     state.params.spots = [];
@@ -2067,7 +2065,7 @@ function resetAll() {
   state.params = DEFAULT_PARAMS();
   state.params.beauty = {
     smooth: 0, whiten: 0, darkCircles: 0, nasolabial: 0, eyeBrighten: 0, blush: 0,
-    lift: 0, slim: 0, eye: 0, slimNose: 0, doubleEyelid: 0,
+    lift: 0, slim: 0, eye: 0, slimNose: 0,
     autoBlemish: false, manualSpot: false, protectBg: true
   };
   state.collageImages = [];

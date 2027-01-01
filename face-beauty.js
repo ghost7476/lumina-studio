@@ -20,8 +20,6 @@ export const LEFT_UNDER_EYE = [33, 7, 163, 144, 145, 153, 154, 155, 133, 128, 12
 export const RIGHT_UNDER_EYE = [362, 382, 381, 380, 374, 373, 390, 249, 263, 340, 346, 347, 348, 349, 350, 357];
 export const LEFT_NASOLABIAL = [129, 203, 206, 216, 212];
 export const RIGHT_NASOLABIAL = [358, 423, 426, 436, 432];
-export const LEFT_UPPER_LID = [33, 246, 161, 160, 159, 158, 157, 173, 133];
-export const RIGHT_UPPER_LID = [362, 398, 384, 385, 386, 387, 388, 466, 263];
 
 let landmarkerInstance = null;
 let landmarkerPromise = null;
@@ -170,8 +168,8 @@ export async function segmentPerson(canvas, faces = []) {
 
     for (let i = 0; i < mw * mh; i += 1) {
       const p = invert ? (1 - raw[i]) : raw[i];
-      // Tighter threshold excludes background foliage/sky pixels bordering the jawline
-      const alpha = Math.round(smoothstep(0.45, 0.85, p) * 255);
+      // Smooth ramp for C1-continuous displacement falloff in the WebGL warp shader
+      const alpha = Math.round(smoothstep(0.30, 0.75, p) * 255);
       const o = i * 4;
       d[o] = 255;
       d[o + 1] = 255;
@@ -193,99 +191,21 @@ export async function segmentPerson(canvas, faces = []) {
 }
 
 /**
- * Build a clean unwarped background canvas with smooth inward edge infill
- * so slimming/lifting the face never leaves ghosting or stretches straight background lines.
+ * Targeted localized facial retouching powered by 468+ MediaPipe landmarks:
+ * - 去黑眼圈／眼袋 (darkCircles)
+ * - 淡化法令紋 (nasolabial)
+ * - 亮眼 (eyeBrighten)
+ * - 自然氣色腮紅 (blush)
  */
-function buildCleanBackgroundCanvas(sourceCanvas, personMaskCanvas, drawRect) {
-  const cw = sourceCanvas.width;
-  const ch = sourceCanvas.height;
-
-  // 0. Dilate cutout mask outward (~7–10px) so no cheek/earlobe rim remains in bgOnly
-  const maxSmall = 360;
-  const scale = Math.min(1, maxSmall / Math.max(cw, ch));
-  const sw = Math.max(1, Math.round(cw * scale));
-  const sh = Math.max(1, Math.round(ch * scale));
-
-  const dilatedMask = document.createElement('canvas');
-  dilatedMask.width = sw;
-  dilatedMask.height = sh;
-  const dctx = dilatedMask.getContext('2d');
-  dctx.save();
-  dctx.filter = 'blur(5px)';
-  dctx.drawImage(personMaskCanvas, drawRect.x * scale, drawRect.y * scale, drawRect.w * scale, drawRect.h * scale);
-  dctx.restore();
-  try {
-    const md = dctx.getImageData(0, 0, sw, sh);
-    const data = md.data;
-    for (let i = 0; i < data.length; i += 4) {
-      data[i + 3] = data[i + 3] > 18 ? 255 : 0;
-    }
-    dctx.putImageData(md, 0, 0);
-  } catch {
-    // Ignore if tainted
-  }
-
-  // 1. Background-only canvas (punch out dilated mask with gentle feather)
-  const bgOnly = document.createElement('canvas');
-  bgOnly.width = cw;
-  bgOnly.height = ch;
-  const bctx = bgOnly.getContext('2d');
-  bctx.drawImage(sourceCanvas, 0, 0);
-
-  bctx.save();
-  bctx.globalCompositeOperation = 'destination-out';
-  bctx.filter = 'blur(1.5px)';
-  bctx.drawImage(dilatedMask, 0, 0, cw, ch);
-  bctx.restore();
-
-  // 2. Multi-pass inward infill on a compact offscreen buffer (~360px max)
-  const infill = document.createElement('canvas');
-  infill.width = sw;
-  infill.height = sh;
-  const ictx = infill.getContext('2d');
-  ictx.drawImage(bgOnly, 0, 0, sw, sh);
-
-  const scratch = document.createElement('canvas');
-  scratch.width = sw;
-  scratch.height = sh;
-  const sctx = scratch.getContext('2d');
-
-  [3, 7, 14, 24].forEach((radius) => {
-    sctx.clearRect(0, 0, sw, sh);
-    sctx.save();
-    sctx.filter = `blur(${radius}px)`;
-    sctx.drawImage(infill, 0, 0);
-    sctx.restore();
-
-    try {
-      const sd = sctx.getImageData(0, 0, sw, sh);
-      const data = sd.data;
-      for (let i = 0; i < data.length; i += 4) {
-        if (data[i + 3] > 8) {
-          data[i + 3] = 255;
-        }
-      }
-      sctx.putImageData(sd, 0, 0);
-    } catch {
-      // Ignore if tainted
-    }
-
-    // Keep previously known pixels crisp on top of newly filled hole
-    sctx.drawImage(infill, 0, 0);
-    ictx.clearRect(0, 0, sw, sh);
-    ictx.drawImage(scratch, 0, 0);
-  });
-
-  // 3. Composite untouched sharp background right on top of the infill
-  const cleanBg = document.createElement('canvas');
-  cleanBg.width = cw;
-  cleanBg.height = ch;
-  const cctx = cleanBg.getContext('2d');
-  cctx.drawImage(sourceCanvas, 0, 0); // safety fallback behind any unfilled deep interior
-  cctx.drawImage(infill, 0, 0, cw, ch);
-  cctx.drawImage(bgOnly, 0, 0);
-  return cleanBg;
-}
+export function applyTargetedFaceRetouch(ctx, sourceCanvas, faces, beauty, filterStr, drawRect, existingSkinMask = null) {
+  if (!faces || faces.length === 0) return;
+  const {
+    darkCircles = 0,
+    nasolabial = 0,
+    eyeBrighten = 0,
+    blush = 0
+  } = beauty;
+  if (darkCircles <= 0 && nasolabial <= 0 && eyeBrighten <= 0 && blush <= 0) return;
 
 /**
  * Detect facial landmarks on an HTMLCanvasElement.
@@ -746,77 +666,6 @@ export function applyTargetedFaceRetouch(ctx, sourceCanvas, faces, beauty, filte
     ctx.drawImage(blushLayer, dx, dy, drawRect.w, drawRect.h);
     ctx.restore();
   }
-
-  // 5. 自然雙眼皮 (Soft tapered crease along upper eyelids)
-  if (doubleEyelid > 0) {
-    const s = doubleEyelid / 100;
-    const drawLidCrease = (lm, lidIndices) => {
-      const upRawX = (lm[10].x - lm[152].x) * w;
-      const upRawY = (lm[10].y - lm[152].y) * h;
-      const upLen = Math.hypot(upRawX, upRawY) || 1;
-      const upX = upRawX / upLen;
-      const upY = upRawY / upLen;
-
-      const outer = lm[lidIndices[0]];
-      const inner = lm[lidIndices[lidIndices.length - 1]];
-      const eyeW = Math.hypot((inner.x - outer.x) * w, (inner.y - outer.y) * h);
-      const maxOffset = Math.max(2, eyeW * 0.145);
-      const pts = [];
-
-      for (let i = 0; i < lidIndices.length; i += 1) {
-        const pt = lm[lidIndices[i]];
-        if (!pt) continue;
-        const t = i / (lidIndices.length - 1);
-        const arch = Math.sin(t * Math.PI); // 0 at corners, 1 at center
-        const offset = maxOffset * (0.25 + 0.75 * arch);
-        pts.push({
-          x: dx + pt.x * w + upX * offset,
-          y: dy + pt.y * h + upY * offset
-        });
-      }
-      if (pts.length < 3) return;
-
-      const strokeCurve = () => {
-        ctx.beginPath();
-        ctx.moveTo(pts[0].x, pts[0].y);
-        for (let i = 1; i < pts.length - 1; i += 1) {
-          const mx = (pts[i].x + pts[i + 1].x) * 0.5;
-          const my = (pts[i].y + pts[i + 1].y) * 0.5;
-          ctx.quadraticCurveTo(pts[i].x, pts[i].y, mx, my);
-        }
-        ctx.lineTo(pts[pts.length - 1].x, pts[pts.length - 1].y);
-        ctx.stroke();
-      };
-
-      const lineW = Math.max(1.2, eyeW * 0.032);
-
-      // Soft warm-brown crease shadow
-      ctx.save();
-      ctx.globalCompositeOperation = 'multiply';
-      ctx.strokeStyle = `rgba(92, 54, 42, ${(s * 0.52).toFixed(3)})`;
-      ctx.lineWidth = lineW;
-      ctx.lineCap = 'round';
-      ctx.filter = `blur(${Math.max(1, lineW * 0.65).toFixed(1)}px)`;
-      strokeCurve();
-      ctx.restore();
-
-      // Subtle upper-lid highlight right above crease
-      ctx.save();
-      ctx.translate(upX * lineW * 1.15, upY * lineW * 1.15);
-      ctx.globalCompositeOperation = 'screen';
-      ctx.strokeStyle = `rgba(255, 238, 224, ${(s * 0.24).toFixed(3)})`;
-      ctx.lineWidth = Math.max(1, lineW * 0.75);
-      ctx.lineCap = 'round';
-      ctx.filter = `blur(${Math.max(1, lineW * 0.7).toFixed(1)}px)`;
-      strokeCurve();
-      ctx.restore();
-    };
-
-    faces.forEach((lm) => {
-      drawLidCrease(lm, LEFT_UPPER_LID);
-      drawLidCrease(lm, RIGHT_UPPER_LID);
-    });
-  }
 }
 
 /* ============================================================
@@ -838,6 +687,8 @@ const FRAGMENT_SHADER_SRC = `
   precision mediump float;
   varying vec2 v_uv;
   uniform sampler2D u_tex;
+  uniform sampler2D u_mask;
+  uniform float u_useMask;
   uniform float u_aspect;
   uniform int u_count;
   // xy = center UV, z = radius (normalized height units), w = mode (0 = directional push, 1 = radial enlarge)
@@ -847,6 +698,7 @@ const FRAGMENT_SHADER_SRC = `
 
   void main() {
     vec2 uv = v_uv;
+    float wMask = u_useMask > 0.5 ? texture2D(u_mask, v_uv).a : 1.0;
     for (int i = 0; i < ${MAX_WARPS}; i++) {
       if (i >= u_count) break;
       vec4 pr = u_posRadius[i];
@@ -865,7 +717,8 @@ const FRAGMENT_SHADER_SRC = `
           float strength = u_delta[i].x;
           uv -= (uv - center) * (k * strength);
         } else {
-          uv -= u_delta[i] * k;
+          // Weight directional cheek/jaw displacement by the smooth person mask so background stays locked
+          uv -= u_delta[i] * (k * wMask);
         }
       }
     }
@@ -878,7 +731,7 @@ let glResources = null;
 function getWebGLResources() {
   if (glResources) return glResources;
   const glCanvas = document.createElement('canvas');
-  const gl = glCanvas.getContext('webgl', { premultipliedAlpha: true, preserveDrawingBuffer: true });
+  const gl = glCanvas.getContext('webgl', { premultipliedAlpha: false, preserveDrawingBuffer: true });
   if (!gl) return null;
 
   const compile = (type, src) => {
@@ -917,19 +770,30 @@ function getWebGLResources() {
   gl.enableVertexAttribArray(aPos);
   gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
 
-  const texture = gl.createTexture();
-  gl.bindTexture(gl.TEXTURE_2D, texture);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  const makeTexture = () => {
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    return tex;
+  };
+
+  const texture = makeTexture();
+  const maskTexture = makeTexture();
+  const maskBuf = document.createElement('canvas');
 
   glResources = {
     canvas: glCanvas,
+    maskBuf,
     gl,
     program,
     texture,
+    maskTexture,
     uTex: gl.getUniformLocation(program, 'u_tex'),
+    uMask: gl.getUniformLocation(program, 'u_mask'),
+    uUseMask: gl.getUniformLocation(program, 'u_useMask'),
     uAspect: gl.getUniformLocation(program, 'u_aspect'),
     uCount: gl.getUniformLocation(program, 'u_count'),
     uPosRadius: gl.getUniformLocation(program, 'u_posRadius'),
@@ -1060,41 +924,43 @@ export function applyFaceWarpWebGL(canvas, faces, beauty, drawRect, personMaskCa
   if (count === 0) return;
 
   const useBgProtection = Boolean(protectBg && personMaskCanvas);
-  let sourceForGL = canvas;
-  let cleanBgCanvas = null;
-
-  if (useBgProtection) {
-    cleanBgCanvas = buildCleanBackgroundCanvas(canvas, personMaskCanvas, drawRect);
-
-    const fgCanvas = document.createElement('canvas');
-    fgCanvas.width = cw;
-    fgCanvas.height = ch;
-    const fctx = fgCanvas.getContext('2d');
-    fctx.drawImage(canvas, 0, 0);
-    fctx.save();
-    fctx.globalCompositeOperation = 'destination-in';
-    fctx.drawImage(personMaskCanvas, drawRect.x, drawRect.y, drawRect.w, drawRect.h);
-    fctx.restore();
-    sourceForGL = fgCanvas;
-  }
-
-  const { gl, canvas: glCanvas, program, texture } = res;
+  const { gl, canvas: glCanvas, maskBuf, program, texture, maskTexture } = res;
   if (glCanvas.width !== cw || glCanvas.height !== ch) {
     glCanvas.width = cw;
     glCanvas.height = ch;
     gl.viewport(0, 0, cw, ch);
   }
 
+  // Single-pass mask-weighted warp: zero cutout, zero blurry infill halo
   gl.useProgram(program);
-  gl.clearColor(0, 0, 0, 0);
-  gl.clear(gl.COLOR_BUFFER_BIT);
   gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, useBgProtection);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+
   gl.activeTexture(gl.TEXTURE0);
   gl.bindTexture(gl.TEXTURE_2D, texture);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, sourceForGL);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
+
+  gl.activeTexture(gl.TEXTURE1);
+  gl.bindTexture(gl.TEXTURE_2D, maskTexture);
+  if (useBgProtection) {
+    if (maskBuf.width !== cw || maskBuf.height !== ch) {
+      maskBuf.width = cw;
+      maskBuf.height = ch;
+    }
+    const mctx = maskBuf.getContext('2d');
+    mctx.clearRect(0, 0, cw, ch);
+    mctx.save();
+    mctx.filter = 'blur(4px)';
+    mctx.drawImage(personMaskCanvas, drawRect.x, drawRect.y, drawRect.w, drawRect.h);
+    mctx.restore();
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, maskBuf);
+  } else {
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([255, 255, 255, 255]));
+  }
 
   gl.uniform1i(res.uTex, 0);
+  gl.uniform1i(res.uMask, 1);
+  gl.uniform1f(res.uUseMask, useBgProtection ? 1.0 : 0.0);
   gl.uniform1f(res.uAspect, aspect);
   gl.uniform1i(res.uCount, count);
   gl.uniform4fv(res.uPosRadius, posRadius);
@@ -1105,9 +971,6 @@ export function applyFaceWarpWebGL(canvas, faces, beauty, drawRect, personMaskCa
   const ctx = canvas.getContext('2d');
   ctx.save();
   ctx.clearRect(0, 0, cw, ch);
-  if (useBgProtection && cleanBgCanvas) {
-    ctx.drawImage(cleanBgCanvas, 0, 0);
-  }
   ctx.drawImage(glCanvas, 0, 0);
   ctx.restore();
 }
