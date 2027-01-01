@@ -472,7 +472,6 @@ function updateHistoryButtons() {
 
 function undo() {
   if (state.historyIndex <= 0) return;
-  exitCompareIfActive();
   state.historyIndex -= 1;
   state.params = cloneParams(state.history[state.historyIndex]);
   updateHistoryButtons();
@@ -483,7 +482,6 @@ function undo() {
 
 function redo() {
   if (state.historyIndex >= state.history.length - 1) return;
-  exitCompareIfActive();
   state.historyIndex += 1;
   state.params = cloneParams(state.history[state.historyIndex]);
   updateHistoryButtons();
@@ -1775,7 +1773,6 @@ function bindInspectorEvents() {
     const valEl = body.querySelector(`[data-val-for="${key}"]`);
     const unit = key.startsWith('mosaic.') ? 'px' : (key === 'filter.intensity' ? '%' : '');
     input.addEventListener('input', () => {
-      exitCompareIfActive();
       const v = Number(input.value);
       setParamByPath(key, v);
       if (valEl) valEl.textContent = `${v}${unit}`;
@@ -1789,7 +1786,6 @@ function bindInspectorEvents() {
     const key = card.dataset.toggleCard;
     card.addEventListener('click', (e) => {
       e.preventDefault();
-      exitCompareIfActive();
       const next = !getParamByPath(key);
       setParamByPath(key, next);
       pushHistory();
@@ -1803,7 +1799,6 @@ function bindInspectorEvents() {
     btn.addEventListener('click', () => {
       const preset = BEAUTY_PRESETS.find((bp) => bp.id === btn.dataset.beautyPreset);
       if (!preset) return;
-      exitCompareIfActive();
       const pfs = state.faceProfiles;
       const scaled = { ...preset.values, lipColor: 'adaptive' };
       if (pfs && pfs.length > 0) {
@@ -1827,7 +1822,6 @@ function bindInspectorEvents() {
   });
   body.querySelectorAll('[data-lip-color]').forEach((dot) => {
     dot.addEventListener('click', () => {
-      exitCompareIfActive();
       state.params.beauty.lipColor = dot.dataset.lipColor;
       if (state.params.beauty.lipTint === 0) {
         state.params.beauty.lipTint = 30;
@@ -1911,7 +1905,6 @@ function bindInspectorEvents() {
   });
   body.querySelectorAll('[data-filter-id]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      exitCompareIfActive();
       state.params.filter.id = btn.dataset.filterId;
       pushHistory();
       renderInspector();
@@ -1922,7 +1915,6 @@ function bindInspectorEvents() {
   // Crop controls
   body.querySelectorAll('[data-crop-ratio]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      exitCompareIfActive();
       state.params.crop.ratio = btn.dataset.cropRatio;
       pushHistory();
       renderInspector();
@@ -1932,7 +1924,6 @@ function bindInspectorEvents() {
   const rotL = body.querySelector('#rotate-left-btn');
   if (rotL) {
     rotL.addEventListener('click', () => {
-      exitCompareIfActive();
       state.params.crop.rotate = (state.params.crop.rotate + 270) % 360;
       pushHistory();
       renderCanvas();
@@ -1941,7 +1932,6 @@ function bindInspectorEvents() {
   const rotR = body.querySelector('#rotate-right-btn');
   if (rotR) {
     rotR.addEventListener('click', () => {
-      exitCompareIfActive();
       state.params.crop.rotate = (state.params.crop.rotate + 90) % 360;
       pushHistory();
       renderCanvas();
@@ -1950,7 +1940,6 @@ function bindInspectorEvents() {
   const flipX = body.querySelector('#flip-x-btn');
   if (flipX) {
     flipX.addEventListener('click', () => {
-      exitCompareIfActive();
       state.params.crop.flipX = !state.params.crop.flipX;
       pushHistory();
       renderInspector();
@@ -1977,7 +1966,6 @@ function bindInspectorEvents() {
   const addTextBtn = body.querySelector('#add-text-btn');
   if (addTextBtn) {
     addTextBtn.addEventListener('click', () => {
-      exitCompareIfActive();
       const txt = state.overlayDraftText.trim();
       if (!txt) {
         showToast('請先輸入文字內容');
@@ -1999,7 +1987,6 @@ function bindInspectorEvents() {
   }
   body.querySelectorAll('[data-sticker]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      exitCompareIfActive();
       state.params.overlay.items.push({
         id: `ov-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
         type: 'sticker',
@@ -2092,7 +2079,6 @@ function bindInspectorEvents() {
   // Social presets
   body.querySelectorAll('[data-social-preset]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      exitCompareIfActive();
       state.params.social.preset = btn.dataset.socialPreset;
       pushHistory();
       renderInspector();
@@ -2101,7 +2087,6 @@ function bindInspectorEvents() {
   });
   body.querySelectorAll('[data-social-bg]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      exitCompareIfActive();
       state.params.social.bgColor = btn.dataset.socialBg;
       pushHistory();
       renderInspector();
@@ -2451,18 +2436,6 @@ function resetAll() {
   renderInspector();
   renderCanvas();
   showToast('已重設全部調整');
-}
-
-function exitCompareIfActive() {
-  if (!state.comparing) return;
-  state.comparing = false;
-  state.isDraggingCompare = false;
-  dom['compare-btn'].setAttribute('aria-pressed', 'false');
-  dom['compare-btn'].classList.remove('active');
-  dom['footer-compare-btn'].setAttribute('aria-pressed', 'false');
-  dom['footer-compare-btn'].classList.remove('active');
-  dom['compare-badge'].hidden = true;
-  dom['compare-divider'].hidden = true;
 }
 
 function toggleCompare() {

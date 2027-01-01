@@ -1,4 +1,4 @@
-const CACHE_NAME = 'lumina-studio-v13';
+const CACHE_NAME = 'lumina-studio-v14';
 const ASSETS = [
   './',
   './index.html',
