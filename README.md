@@ -1,5 +1,7 @@
 # Lumina Studio
 
+> 🤖 **製作聲明**：本專案由 AI 協助製作。
+
 溫潤極簡的網頁版與 **PWA** 修圖工作室，所有處理都在瀏覽器本機完成，保護影像隱私並支援離線開啟。
 
 - **線上體驗（GitHub Pages）**：https://ghost7476.github.io/lumina-studio/
