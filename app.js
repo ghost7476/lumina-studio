@@ -6,6 +6,7 @@
 import {
   detectFaces,
   segmentPerson,
+  analyzeFaceProfile,
   applySkinMaskBeauty,
   applyFaceWarpWebGL,
   drawFaceLandmarksOverlay
@@ -209,10 +210,10 @@ const FILTERS = [
 const STICKERS = ['✨', '🤍', '🌿', '☕', '📷', '🎀', '☀️', '⭐', '🌸', '🔥'];
 
 const LIP_COLORS = [
-  { hex: '#D15B66', name: '自然紅潤' },
-  { hex: '#C46D6A', name: '豆沙粉' },
-  { hex: '#DC6B4A', name: '暖元氣橘' },
-  { hex: '#B54858', name: '復古玫紅' }
+  { id: 'adaptive', hex: null, name: '原生提亮（依本圖唇色）' },
+  { id: 'bean', hex: '#C46D6A', name: '豆沙粉' },
+  { id: 'peach', hex: '#DC6B4A', name: '暖元氣橘' },
+  { id: 'rose', hex: '#B54858', name: '復古玫紅' }
 ];
 
 const BEAUTY_PRESETS = [
@@ -243,7 +244,7 @@ const BEAUTY_PRESETS = [
       smooth: 42, whiten: 28, faceLight: 35, antiShine: 25,
       darkCircles: 50, nasolabial: 30, contour: 25,
       slim: 20, lift: 20, eye: 15, slimNose: 12,
-      eyeBrighten: 42, browEnhance: 20, blush: 30, lipTint: 35, teethWhiten: 25
+      eyeBrighten: 42, browEnhance: 20, blush: 18, lipTint: 14, teethWhiten: 25
     }
   },
   {
@@ -253,7 +254,7 @@ const BEAUTY_PRESETS = [
       smooth: 35, whiten: 22, faceLight: 30, antiShine: 20,
       darkCircles: 40, nasolabial: 20, contour: 20,
       slim: 30, lift: 28, eye: 25, slimNose: 15,
-      eyeBrighten: 48, browEnhance: 22, blush: 42, lipTint: 32, teethWhiten: 30
+      eyeBrighten: 48, browEnhance: 22, blush: 22, lipTint: 16, teethWhiten: 30
     }
   }
 ];
@@ -279,7 +280,7 @@ const DEFAULT_PARAMS = () => ({
     browEnhance: 0,
     blush: 0,
     lipTint: 0,
-    lipColor: '#D15B66',
+    lipColor: 'adaptive',
     teethWhiten: 0,
     lift: 0,
     slim: 0,
@@ -359,13 +360,19 @@ const state = {
   toastTimer: null,
   detectedFaces: [],
   personMaskCanvas: null,
+  faceProfile: null,
   faceStatus: 'idle', // 'idle' | 'loading' | 'ready' | 'none' | 'error'
   faceCacheKey: '',
   showLandmarks: false,
   sourceVersion: 0,
   exporting: false,
   filterCategory: 'all',
-  beautyTab: 'skin'
+  beautyTab: 'skin',
+  spotBrushSize: 14,
+  spotStrength: 78,
+  spotMode: 'auto', // 'auto' | 'color'
+  suggestedSkinColors: ['#E8C2A8', '#DCAD90', '#CFA082'],
+  spotColor: '#DCAD90'
 };
 
 // DOM references
@@ -700,6 +707,7 @@ function loadImageFile(file) {
       state.sourceVersion += 1;
       state.detectedFaces = [];
       state.personMaskCanvas = null;
+      state.faceProfile = null;
       state.faceCacheKey = '';
       state.faceStatus = 'idle';
       state.showLandmarks = false;
@@ -747,6 +755,12 @@ function updateStageHint() {
   }
 }
 
+function hexToRgb(hex) {
+  const m = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex || '');
+  if (!m) return [220, 173, 144];
+  return [parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16)];
+}
+
 async function runFaceDetection(workCanvas, cacheKey) {
   if (cacheKey === state.faceCacheKey) return;
   state.faceCacheKey = cacheKey;
@@ -765,10 +779,17 @@ async function runFaceDetection(workCanvas, cacheKey) {
     if (state.faceCacheKey !== cacheKey) return;
     state.detectedFaces = faces;
     state.personMaskCanvas = null;
+    state.faceProfile = null;
     state.faceStatus = faces.length > 0 ? 'ready' : 'none';
     if (faces.length === 0) {
       state.showLandmarks = false;
     } else {
+      const profile = analyzeFaceProfile(snap, faces);
+      if (profile) {
+        state.faceProfile = profile;
+        state.suggestedSkinColors = profile.suggestedSkinColors;
+        state.spotColor = profile.suggestedSkinColors[1];
+      }
       const mask = await segmentPerson(snap, faces);
       if (state.faceCacheKey !== cacheKey) return;
       state.personMaskCanvas = mask;
@@ -777,6 +798,7 @@ async function runFaceDetection(workCanvas, cacheKey) {
     if (state.faceCacheKey !== cacheKey) return;
     state.detectedFaces = [];
     state.personMaskCanvas = null;
+    state.faceProfile = null;
     state.faceStatus = 'error';
     state.showLandmarks = false;
   }
@@ -1095,8 +1117,11 @@ function renderCanvas() {
 
   const b = state.params.beauty;
   if (hasFaces) {
+    const resolvedLipColor = b.lipColor === 'adaptive'
+      ? (state.faceProfile?.adaptiveLipHex || '#C97B7E')
+      : b.lipColor;
     // Precision MediaPipe skin-mask beauty (avoids eyes, eyebrows, lips)
-    applySkinMaskBeauty(ctx, work, state.detectedFaces, b, filterStr, drawRect);
+    applySkinMaskBeauty(ctx, work, state.detectedFaces, { ...b, resolvedLipColor }, filterStr, drawRect);
     // GPU-accelerated WebGL local face warp (瘦臉 / 拉皮緊緻 / 大眼) with optional background protection
     applyFaceWarpWebGL(canvas, state.detectedFaces, b, drawRect, state.personMaskCanvas, b.protectBg);
   } else {
@@ -1141,17 +1166,49 @@ function renderCanvas() {
     }
   }
 
-  // Manual spot healing (radial neighboring color patch)
+  // Manual spot healing (12-point ring median sampling or suggested skin tone concealer)
   if (state.params.spots.length > 0) {
-    state.params.spots.forEach(({ x, y, r }) => {
-      const px = Math.max(0, Math.min(outW - 1, Math.round(x * outW)));
-      const py = Math.max(0, Math.min(outH - 1, Math.round(y * outH)));
-      const radius = Math.max(8, r * Math.min(outW, outH));
-      const sx = Math.max(0, Math.min(outW - 1, Math.round(px + radius * 1.3)));
-      const sample = ctx.getImageData(sx, py, 1, 1).data;
-      const g = ctx.createRadialGradient(px, py, radius * 0.1, px, py, radius);
-      g.addColorStop(0, `rgba(${sample[0]},${sample[1]},${sample[2]},0.92)`);
-      g.addColorStop(1, `rgba(${sample[0]},${sample[1]},${sample[2]},0)`);
+    state.params.spots.forEach((spot) => {
+      const px = Math.max(0, Math.min(outW - 1, Math.round(spot.x * outW)));
+      const py = Math.max(0, Math.min(outH - 1, Math.round(spot.y * outH)));
+      const rNorm = spot.rNorm || spot.r || 0.018;
+      const radius = Math.max(5, rNorm * Math.min(outW, outH));
+      const str = (spot.strength != null ? spot.strength : 78) / 100;
+
+      let cr = 220;
+      let cg = 173;
+      let cb = 144;
+      let maxAlpha = str * 0.72;
+
+      if (spot.mode === 'color' && spot.color) {
+        [cr, cg, cb] = hexToRgb(spot.color);
+      } else {
+        // Smart 12-point ring median sampling (ignores hairs/glasses/nearby blemishes)
+        const ringR = Math.max(radius * 1.45, 8);
+        const samples = [];
+        try {
+          for (let k = 0; k < 12; k += 1) {
+            const ang = (k / 12) * Math.PI * 2;
+            const sx = Math.max(0, Math.min(outW - 1, Math.round(px + Math.cos(ang) * ringR)));
+            const sy = Math.max(0, Math.min(outH - 1, Math.round(py + Math.sin(ang) * ringR)));
+            const d = ctx.getImageData(sx, sy, 1, 1).data;
+            samples.push({ r: d[0], g: d[1], b: d[2], lum: d[0] * 0.299 + d[1] * 0.587 + d[2] * 0.114 });
+          }
+          samples.sort((a, b) => a.lum - b.lum);
+          const mid = samples.slice(3, 9);
+          cr = Math.round(mid.reduce((acc, p) => acc + p.r, 0) / mid.length);
+          cg = Math.round(mid.reduce((acc, p) => acc + p.g, 0) / mid.length);
+          cb = Math.round(mid.reduce((acc, p) => acc + p.b, 0) / mid.length);
+          maxAlpha = str * 0.85;
+        } catch {
+          return;
+        }
+      }
+
+      const g = ctx.createRadialGradient(px, py, radius * 0.08, px, py, radius);
+      g.addColorStop(0, `rgba(${cr},${cg},${cb},${maxAlpha.toFixed(3)})`);
+      g.addColorStop(0.55, `rgba(${cr},${cg},${cb},${(maxAlpha * 0.58).toFixed(3)})`);
+      g.addColorStop(1, `rgba(${cr},${cg},${cb},0)`);
       ctx.fillStyle = g;
       ctx.beginPath();
       ctx.arc(px, py, radius, 0, Math.PI * 2);
@@ -1305,6 +1362,17 @@ function renderInspector() {
             <span>${faceBanner}</span>
           </span>
         </div>
+        ${state.faceProfile ? `
+          <div class="list-item">
+            <span class="toggle-card-title">
+              <span class="swatch-pair">
+                <span class="swatch" style="background:${state.faceProfile.skinHex}" title="偵測膚色 ${state.faceProfile.skinHex}"></span>
+                <span class="swatch" style="background:${state.faceProfile.lipHex}" title="偵測唇色 ${state.faceProfile.lipHex}"></span>
+              </span>
+              <span class="helper-text">偵測：${state.faceProfile.summary}</span>
+            </span>
+          </div>
+        ` : ''}
         <span class="section-label">一鍵美顏預設</span>
         <div class="chip-grid">
           ${BEAUTY_PRESETS.map((bp) => `
@@ -1332,6 +1400,35 @@ function renderInspector() {
           <span class="section-label">瑕疵修復與偵測</span>
           ${toggleHtml({ key: 'beauty.autoBlemish', icon: 'auto_fix_high', title: '自動去斑', desc: '柔和淡化細小斑點與膚色不均', checked: p.beauty.autoBlemish })}
           ${toggleHtml({ key: 'beauty.manualSpot', icon: 'touch_app', title: '手動點選去斑', desc: '開啟後點擊畫布瑕疵處修補', checked: p.beauty.manualSpot })}
+          ${p.beauty.manualSpot ? `
+            <div class="spot-panel">
+              <label class="slider-field">
+                <div class="slider-head">
+                  <span>去斑筆刷大小</span>
+                  <span class="mono-text accent-text" id="spot-size-val">${state.spotBrushSize}px</span>
+                </div>
+                <input id="spot-size-input" type="range" min="6" max="44" value="${state.spotBrushSize}">
+              </label>
+              <label class="slider-field">
+                <div class="slider-head">
+                  <span>修復強度</span>
+                  <span class="mono-text accent-text" id="spot-strength-val">${state.spotStrength}%</span>
+                </div>
+                <input id="spot-strength-input" type="range" min="20" max="100" value="${state.spotStrength}">
+              </label>
+              <div class="filter-cat-bar" role="group" aria-label="去斑取色方式">
+                <button type="button" class="filter-cat-pill ${state.spotMode === 'auto' ? 'active' : ''}" data-spot-mode="auto">智慧環形取樣</button>
+                <button type="button" class="filter-cat-pill ${state.spotMode === 'color' ? 'active' : ''}" data-spot-mode="color">建議膚色遮瑕</button>
+              </div>
+              <div class="color-row" aria-label="建議膚色">
+                <span class="helper-text">建議膚色</span>
+                ${state.suggestedSkinColors.map((hex, i) => `
+                  <button type="button" class="color-dot ${state.spotMode === 'color' && state.spotColor.toUpperCase() === hex.toUpperCase() ? 'active' : ''}" data-spot-color="${hex}" style="background:${hex}" title="${['偏亮膚色', '臉頰基準膚色', '暖深膚色'][i]} (${hex})" aria-label="建議膚色 ${hex}"></button>
+                `).join('')}
+                <input id="spot-color-picker" class="spot-color-input" type="color" value="${state.spotColor}" title="自訂膚色">
+              </div>
+            </div>
+          ` : ''}
           <div class="toggle-card" id="landmarks-toggle-card" ${landmarkDisabled ? 'style="opacity:0.5;cursor:not-allowed;"' : ''}>
             <div class="toggle-card-info">
               <div class="toggle-card-title">
@@ -1355,9 +1452,11 @@ function renderInspector() {
           ${sliderHtml({ key: 'beauty.blush', label: '自然氣色', value: p.beauty.blush })}
           ${sliderHtml({ key: 'beauty.lipTint', label: '自然潤唇', value: p.beauty.lipTint })}
           <div class="color-row" aria-label="唇色選擇">
-            ${LIP_COLORS.map((c) => `
-              <button type="button" class="color-dot ${p.beauty.lipColor === c.hex ? 'active' : ''}" data-lip-color="${c.hex}" style="background:${c.hex}" title="${c.name}" aria-label="${c.name}"></button>
-            `).join('')}
+            ${LIP_COLORS.map((c) => {
+              const val = c.id === 'adaptive' ? 'adaptive' : c.hex;
+              const bg = c.id === 'adaptive' ? (state.faceProfile?.adaptiveLipHex || '#C97B7E') : c.hex;
+              return `<button type="button" class="color-dot ${p.beauty.lipColor === val ? 'active' : ''}" data-lip-color="${val}" style="background:${bg}" title="${c.name}" aria-label="${c.name}"></button>`;
+            }).join('')}
           </div>
           ${sliderHtml({ key: 'beauty.teethWhiten', label: '牙齒美白', value: p.beauty.teethWhiten })}
           <p class="helper-text">已限制變形幅度在自然範圍內，避免臉型過度拉尖。</p>
@@ -1633,16 +1732,27 @@ function bindInspectorEvents() {
     });
   });
 
-  // Beauty presets, lip shades, sub-tabs & clear spots & landmarks preview toggle
+  // Beauty presets (adaptive scaling when faceProfile is available)
   body.querySelectorAll('[data-beauty-preset]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const preset = BEAUTY_PRESETS.find((bp) => bp.id === btn.dataset.beautyPreset);
       if (!preset) return;
-      Object.assign(state.params.beauty, preset.values);
+      const pf = state.faceProfile;
+      const scaled = { ...preset.values, lipColor: 'adaptive' };
+      if (pf) {
+        scaled.smooth = Math.round(scaled.smooth * pf.smoothNeed);
+        scaled.whiten = Math.round(scaled.whiten * pf.whitenNeed);
+        scaled.faceLight = Math.round(scaled.faceLight * pf.lightNeed);
+        scaled.antiShine = Math.round(scaled.antiShine * pf.shineNeed);
+        scaled.darkCircles = Math.round(scaled.darkCircles * pf.darkCircleNeed);
+        scaled.blush = Math.round(scaled.blush * pf.blushNeed);
+        scaled.lipTint = Math.round(scaled.lipTint * pf.lipNeed);
+      }
+      Object.assign(state.params.beauty, scaled);
       pushHistory();
       renderInspector();
       renderCanvas();
-      showToast(`已套用「${preset.name}」`);
+      showToast(pf ? `已依膚況自適應套用「${preset.name}」` : `已套用「${preset.name}」`);
     });
   });
   body.querySelectorAll('[data-lip-color]').forEach((dot) => {
@@ -1679,6 +1789,45 @@ function bindInspectorEvents() {
       renderInspector();
       renderCanvas();
       showToast('已清除手動修補點');
+    });
+  }
+
+  // Manual spot healing settings
+  const spotSizeIn = body.querySelector('#spot-size-input');
+  if (spotSizeIn) {
+    spotSizeIn.addEventListener('input', () => {
+      state.spotBrushSize = Number(spotSizeIn.value);
+      const valEl = body.querySelector('#spot-size-val');
+      if (valEl) valEl.textContent = `${state.spotBrushSize}px`;
+    });
+  }
+  const spotStrIn = body.querySelector('#spot-strength-input');
+  if (spotStrIn) {
+    spotStrIn.addEventListener('input', () => {
+      state.spotStrength = Number(spotStrIn.value);
+      const valEl = body.querySelector('#spot-strength-val');
+      if (valEl) valEl.textContent = `${state.spotStrength}%`;
+    });
+  }
+  body.querySelectorAll('[data-spot-mode]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.spotMode = btn.dataset.spotMode;
+      renderInspector();
+    });
+  });
+  body.querySelectorAll('[data-spot-color]').forEach((dot) => {
+    dot.addEventListener('click', () => {
+      state.spotColor = dot.dataset.spotColor;
+      state.spotMode = 'color';
+      renderInspector();
+    });
+  });
+  const spotPicker = body.querySelector('#spot-color-picker');
+  if (spotPicker) {
+    spotPicker.addEventListener('change', () => {
+      state.spotColor = spotPicker.value;
+      state.spotMode = 'color';
+      renderInspector();
     });
   }
 
@@ -2024,11 +2173,19 @@ function bindCanvasPointerEvents() {
     const pt = getNormalizedCanvasPoint(e);
 
     if (state.activeTool === 'beauty' && state.params.beauty.manualSpot) {
-      state.params.spots.push({ x: pt.x, y: pt.y, r: 0.028 });
+      const rNorm = state.spotBrushSize / Math.max(320, Math.min(canvas.width, canvas.height));
+      state.params.spots.push({
+        x: pt.x,
+        y: pt.y,
+        rNorm,
+        mode: state.spotMode,
+        color: state.spotColor,
+        strength: state.spotStrength
+      });
       pushHistory();
       renderInspector();
       renderCanvas();
-      showToast('已修補選取點');
+      showToast(state.spotMode === 'color' ? '已用建議膚色柔化修補' : '已智慧取樣周圍膚色修補');
       return;
     }
 
@@ -2132,7 +2289,7 @@ function resetCurrentTool() {
   if (tool === 'beauty') {
     state.params.beauty = {
     smooth: 0, whiten: 0, faceLight: 0, antiShine: 0, darkCircles: 0, nasolabial: 0, contour: 0,
-    eyeBrighten: 0, browEnhance: 0, blush: 0, lipTint: 0, lipColor: '#D15B66', teethWhiten: 0,
+    eyeBrighten: 0, browEnhance: 0, blush: 0, lipTint: 0, lipColor: 'adaptive', teethWhiten: 0,
     lift: 0, slim: 0, eye: 0, slimNose: 0,
     autoBlemish: false, manualSpot: false, protectBg: true
   };
@@ -2164,7 +2321,7 @@ function resetAll() {
   state.params = DEFAULT_PARAMS();
   state.params.beauty = {
     smooth: 0, whiten: 0, faceLight: 0, antiShine: 0, darkCircles: 0, nasolabial: 0, contour: 0,
-    eyeBrighten: 0, browEnhance: 0, blush: 0, lipTint: 0, lipColor: '#D15B66', teethWhiten: 0,
+    eyeBrighten: 0, browEnhance: 0, blush: 0, lipTint: 0, lipColor: 'adaptive', teethWhiten: 0,
     lift: 0, slim: 0, eye: 0, slimNose: 0,
     autoBlemish: false, manualSpot: false, protectBg: true
   };

@@ -927,8 +927,8 @@ export function applyTargetedFaceRetouch(ctx, sourceCanvas, faces, beauty, filte
     lipMask.height = h;
     const lpctx = lipMask.getContext('2d');
     lpctx.save();
-    lpctx.fillStyle = lipColor || '#D15B66';
-    lpctx.filter = 'blur(2px)';
+    lpctx.fillStyle = beauty.resolvedLipColor || lipColor || '#C97B7E';
+    lpctx.filter = 'blur(2.5px)';
     faces.forEach((lm) => {
       tracePolygon(lpctx, lm, LIPS, w, h);
       lpctx.fill();
@@ -948,13 +948,13 @@ export function applyTargetedFaceRetouch(ctx, sourceCanvas, faces, beauty, filte
 
     ctx.save();
     ctx.globalCompositeOperation = 'multiply';
-    ctx.globalAlpha = Math.min(0.45, s * 0.42);
+    ctx.globalAlpha = Math.min(0.24, s * 0.22);
     ctx.drawImage(lipMask, dx, dy, drawRect.w, drawRect.h);
     ctx.restore();
 
     ctx.save();
     ctx.globalCompositeOperation = 'soft-light';
-    ctx.globalAlpha = Math.min(0.55, s * 0.50);
+    ctx.globalAlpha = Math.min(0.32, s * 0.30);
     ctx.drawImage(lipMask, dx, dy, drawRect.w, drawRect.h);
     ctx.restore();
   }
@@ -1358,4 +1358,225 @@ export function drawFaceLandmarksOverlay(ctx, faces, drawRect) {
   });
 
   ctx.restore();
+}
+
+/* ============================================================
+   Adaptive Face Profile Analysis (Skin, Lip, Under-Eye, Shine)
+   ============================================================ */
+function toHex(r, g, b) {
+  const c = (v) => Math.max(0, Math.min(255, Math.round(v)));
+  return '#' + [c(r), c(g), c(b)].map((v) => v.toString(16).padStart(2, '0')).join('').toUpperCase();
+}
+
+function clampNeed(v) {
+  return Number(Math.max(0.30, Math.min(1.0, v)).toFixed(2));
+}
+
+function getMedianRgbFromSamples(samples) {
+  if (!samples.length) return null;
+  samples.sort((a, b) => a.lum - b.lum);
+  const start = Math.floor(samples.length * 0.25);
+  const end = Math.max(start + 1, Math.ceil(samples.length * 0.75));
+  const mid = samples.slice(start, end);
+  let sr = 0; let sg = 0; let sb = 0;
+  mid.forEach((p) => { sr += p.r; sg += p.g; sb += p.b; });
+  return { r: sr / mid.length, g: sg / mid.length, b: sb / mid.length };
+}
+
+/**
+ * Analyze the detected face's native skin tone, lip tone, roughness, redness,
+ * under-eye darkness, and T-zone shine so presets and lip tint adapt naturally.
+ */
+export function analyzeFaceProfile(workCanvas, faces) {
+  if (!workCanvas || !faces || faces.length === 0) return null;
+  const w = workCanvas.width;
+  const h = workCanvas.height;
+  const lm = faces[0];
+  const scale = Math.min(1, 360 / Math.max(w, h));
+  const sw = Math.max(1, Math.round(w * scale));
+  const sh = Math.max(1, Math.round(h * scale));
+
+  const small = document.createElement('canvas');
+  small.width = sw;
+  small.height = sh;
+  const sctx = small.getContext('2d');
+  sctx.drawImage(workCanvas, 0, 0, sw, sh);
+
+  let fullData;
+  try {
+    fullData = sctx.getImageData(0, 0, sw, sh).data;
+  } catch {
+    return null;
+  }
+
+  const readPx = (x, y) => {
+    const cx = Math.max(0, Math.min(sw - 1, x));
+    const cy = Math.max(0, Math.min(sh - 1, y));
+    const i = (cy * sw + cx) * 4;
+    const r = fullData[i];
+    const g = fullData[i + 1];
+    const b = fullData[i + 2];
+    return { r, g, b, lum: r * 0.299 + g * 0.587 + b * 0.114 };
+  };
+
+  // 1. Cheek skin tone + roughness + redness
+  const cheekIndices = [117, 205, 346, 425, 118, 347];
+  const skinSamples = [];
+  let roughSum = 0;
+  let roughCount = 0;
+
+  cheekIndices.forEach((idx) => {
+    const pt = lm[idx];
+    if (!pt) return;
+    const px = Math.round(pt.x * sw);
+    const py = Math.round(pt.y * sh);
+    for (let dy = -3; dy <= 3; dy += 1) {
+      for (let dx = -3; dx <= 3; dx += 1) {
+        const p = readPx(px + dx, py + dy);
+        if (p.lum > 68 && p.lum < 238) {
+          skinSamples.push(p);
+          const pRight = readPx(px + dx + 1, py + dy);
+          const pDown = readPx(px + dx, py + dy + 1);
+          const localMean = (p.lum + pRight.lum + pDown.lum) / 3;
+          roughSum += Math.abs(p.lum - localMean);
+          roughCount += 1;
+        }
+      }
+    }
+  });
+
+  const skinRgb = getMedianRgbFromSamples(skinSamples) || { r: 220, g: 173, b: 144 };
+  const skinLum = skinRgb.r * 0.299 + skinRgb.g * 0.587 + skinRgb.b * 0.114;
+  const skinRedness = (skinRgb.r - skinRgb.g) / Math.max(1, skinRgb.r + skinRgb.g + skinRgb.b);
+  const skinRoughness = roughCount > 0 ? roughSum / roughCount : 5;
+  const skinHex = toHex(skinRgb.r, skinRgb.g, skinRgb.b);
+  const suggestedSkinColors = [
+    toHex(skinRgb.r * 1.10, skinRgb.g * 1.09, skinRgb.b * 1.08),
+    skinHex,
+    toHex(skinRgb.r * 0.94, skinRgb.g * 0.91, skinRgb.b * 0.88)
+  ];
+
+  // 2. Native lip tone (LIPS minus INNER_LIPS)
+  const lipMaskCanvas = document.createElement('canvas');
+  lipMaskCanvas.width = sw;
+  lipMaskCanvas.height = sh;
+  const lmctx = lipMaskCanvas.getContext('2d');
+  lmctx.fillStyle = '#FFFFFF';
+  tracePolygon(lmctx, lm, LIPS, sw, sh);
+  lmctx.fill();
+  lmctx.globalCompositeOperation = 'destination-out';
+  lmctx.fillStyle = '#000000';
+  tracePolygon(lmctx, lm, INNER_LIPS, sw, sh);
+  lmctx.fill();
+  const lipMaskData = lmctx.getImageData(0, 0, sw, sh).data;
+
+  const lipSamples = [];
+  for (let i = 0; i < sw * sh; i += 1) {
+    if (lipMaskData[i * 4 + 3] > 180) {
+      const o = i * 4;
+      const r = fullData[o];
+      const g = fullData[o + 1];
+      const b = fullData[o + 2];
+      const lum = r * 0.299 + g * 0.587 + b * 0.114;
+      if (lum > 45 && lum < 235) lipSamples.push({ r, g, b, lum });
+    }
+  }
+  const lipRgb = getMedianRgbFromSamples(lipSamples) || { r: 196, g: 120, b: 122 };
+  const lipHex = toHex(lipRgb.r, lipRgb.g, lipRgb.b);
+  const lipRedness = (lipRgb.r - lipRgb.g) / Math.max(1, lipRgb.r + lipRgb.g + lipRgb.b);
+  // Subtle natural rosier version of the user's own lip shade
+  const adaptiveLipHex = toHex(lipRgb.r * 1.08, lipRgb.g * 0.95, lipRgb.b * 0.95);
+
+  // 3. Under-eye darkness vs cheek skin
+  const ueMaskCanvas = document.createElement('canvas');
+  ueMaskCanvas.width = sw;
+  ueMaskCanvas.height = sh;
+  const uctx = ueMaskCanvas.getContext('2d');
+  uctx.fillStyle = '#FFFFFF';
+  tracePolygon(uctx, lm, LEFT_UNDER_EYE, sw, sh);
+  uctx.fill();
+  tracePolygon(uctx, lm, RIGHT_UNDER_EYE, sw, sh);
+  uctx.fill();
+  uctx.globalCompositeOperation = 'destination-out';
+  uctx.fillStyle = '#000000';
+  tracePolygon(uctx, lm, LEFT_EYE, sw, sh);
+  uctx.fill();
+  tracePolygon(uctx, lm, RIGHT_EYE, sw, sh);
+  uctx.fill();
+  const ueMaskData = uctx.getImageData(0, 0, sw, sh).data;
+
+  const ueSamples = [];
+  for (let i = 0; i < sw * sh; i += 1) {
+    if (ueMaskData[i * 4 + 3] > 180) {
+      const o = i * 4;
+      const r = fullData[o];
+      const g = fullData[o + 1];
+      const b = fullData[o + 2];
+      const lum = r * 0.299 + g * 0.587 + b * 0.114;
+      if (lum > 40 && lum < 238) ueSamples.push({ r, g, b, lum });
+    }
+  }
+  const ueRgb = getMedianRgbFromSamples(ueSamples) || skinRgb;
+  const underEyeLum = ueRgb.r * 0.299 + ueRgb.g * 0.587 + ueRgb.b * 0.114;
+  const darkCircleDelta = Math.max(0, skinLum - underEyeLum);
+
+  // 4. T-zone shine ratio (151 forehead, 168/6/4 nose bridge & tip)
+  const tZoneIndices = [151, 168, 6, 4];
+  let tTotal = 0;
+  let tBright = 0;
+  tZoneIndices.forEach((idx) => {
+    const pt = lm[idx];
+    if (!pt) return;
+    const px = Math.round(pt.x * sw);
+    const py = Math.round(pt.y * sh);
+    for (let dy = -4; dy <= 4; dy += 1) {
+      for (let dx = -4; dx <= 4; dx += 1) {
+        const p = readPx(px + dx, py + dy);
+        tTotal += 1;
+        if (p.lum > 195) tBright += 1;
+      }
+    }
+  });
+  const shineRatio = tTotal > 0 ? tBright / tTotal : 0;
+
+  // Smooth adaptive need multipliers in [0.30, 1.0]
+  const smoothNeed = clampNeed(0.30 + smoothstep(2.0, 9.0, skinRoughness) * 0.70);
+  const whitenNeed = clampNeed(1.0 - smoothstep(145, 200, skinLum) * 0.70);
+  const lightNeed = clampNeed(1.0 - smoothstep(130, 185, skinLum) * 0.70);
+  const blushNeed = clampNeed(1.0 - smoothstep(0.08, 0.22, skinRedness) * 0.70);
+  const lipNeed = clampNeed(1.0 - smoothstep(0.11, 0.26, lipRedness) * 0.70);
+  const darkCircleNeed = clampNeed(0.30 + smoothstep(4, 24, darkCircleDelta) * 0.70);
+  const shineNeed = clampNeed(0.30 + smoothstep(0.02, 0.22, shineRatio) * 0.70);
+
+  // Build concise 1-line summary in Traditional Chinese
+  const tags = [];
+  if (skinLum < 138) tags.push('臉部偏暗');
+  else if (skinLum > 182) tags.push('膚色白皙');
+  else tags.push('光線適中');
+
+  if (skinRoughness < 3.6) tags.push('膚質細緻');
+  if (lipRedness > 0.17 || skinRedness > 0.15) tags.push('氣色紅潤');
+  if (darkCircleDelta > 15) tags.push('眼下微暗');
+  if (shineRatio > 0.10) tags.push('T字微亮');
+
+  return {
+    skinHex,
+    suggestedSkinColors,
+    lipHex,
+    adaptiveLipHex,
+    skinLum,
+    skinRedness,
+    skinRoughness,
+    lipRedness,
+    darkCircleDelta,
+    shineRatio,
+    smoothNeed,
+    whitenNeed,
+    lightNeed,
+    blushNeed,
+    lipNeed,
+    darkCircleNeed,
+    shineNeed,
+    summary: tags.slice(0, 3).join(' · ')
+  };
 }
