@@ -16,6 +16,12 @@ export const RIGHT_EYE = [362, 398, 384, 385, 386, 387, 388, 466, 263, 249, 390,
 export const LEFT_EYEBROW = [70, 63, 105, 66, 107, 55, 65, 52, 53, 46];
 export const RIGHT_EYEBROW = [300, 293, 334, 296, 336, 285, 295, 282, 283, 276];
 export const LIPS = [61, 185, 40, 39, 37, 0, 267, 269, 270, 409, 291, 375, 321, 405, 314, 17, 84, 181, 91, 146];
+export const LEFT_UNDER_EYE = [33, 7, 163, 144, 145, 153, 154, 155, 133, 128, 121, 120, 119, 118, 117, 111];
+export const RIGHT_UNDER_EYE = [362, 382, 381, 380, 374, 373, 390, 249, 263, 340, 346, 347, 348, 349, 350, 357];
+export const LEFT_NASOLABIAL = [129, 203, 206, 216, 212];
+export const RIGHT_NASOLABIAL = [358, 423, 426, 436, 432];
+export const LEFT_UPPER_LID = [33, 246, 161, 160, 159, 158, 157, 173, 133];
+export const RIGHT_UPPER_LID = [362, 398, 384, 385, 386, 387, 388, 466, 263];
 
 let landmarkerInstance = null;
 let landmarkerPromise = null;
@@ -483,6 +489,334 @@ export function applySkinMaskBeauty(ctx, sourceCanvas, faces, beauty, filterStr,
     ctx.drawImage(tint, dx, dy, drawRect.w, drawRect.h);
     ctx.restore();
   }
+
+  // 4. Targeted localized facial retouching (dark circles, nasolabial, eye brighten, blush, double eyelid)
+  applyTargetedFaceRetouch(ctx, sourceCanvas, faces, beauty, filterStr, drawRect, skinMask);
+}
+
+function tracePolyline(ctx, landmarks, indices, width, height) {
+  if (!indices.length) return;
+  ctx.beginPath();
+  for (let i = 0; i < indices.length; i += 1) {
+    const pt = landmarks[indices[i]];
+    if (!pt) continue;
+    const px = pt.x * width;
+    const py = pt.y * height;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+}
+
+/**
+ * Targeted localized facial retouching powered by 468+ MediaPipe landmarks:
+ * - 去黑眼圈／眼袋 (darkCircles)
+ * - 淡化法令紋 (nasolabial)
+ * - 亮眼 (eyeBrighten)
+ * - 自然氣色腮紅 (blush)
+ * - 自然雙眼皮 (doubleEyelid)
+ */
+export function applyTargetedFaceRetouch(ctx, sourceCanvas, faces, beauty, filterStr, drawRect, existingSkinMask = null) {
+  if (!faces || faces.length === 0) return;
+  const {
+    darkCircles = 0,
+    nasolabial = 0,
+    eyeBrighten = 0,
+    blush = 0,
+    doubleEyelid = 0
+  } = beauty;
+  if (darkCircles <= 0 && nasolabial <= 0 && eyeBrighten <= 0 && blush <= 0 && doubleEyelid <= 0) return;
+
+  const w = Math.max(1, Math.round(drawRect.w));
+  const h = Math.max(1, Math.round(drawRect.h));
+  const dx = drawRect.x;
+  const dy = drawRect.y;
+  const skinMask = existingSkinMask || buildSkinMaskCanvas(faces, w, h);
+
+  // 1. 去黑眼圈／眼袋 (Under-eye smoothing + warm peach concealer lift)
+  if (darkCircles > 0) {
+    const s = darkCircles / 100;
+    const ueMask = document.createElement('canvas');
+    ueMask.width = w;
+    ueMask.height = h;
+    const uctx = ueMask.getContext('2d');
+    const feather = Math.max(4, Math.min(18, Math.round(Math.min(w, h) * 0.014)));
+
+    uctx.save();
+    uctx.fillStyle = '#FFFFFF';
+    uctx.filter = `blur(${feather}px)`;
+    faces.forEach((lm) => {
+      tracePolygon(uctx, lm, LEFT_UNDER_EYE, w, h);
+      uctx.fill();
+      tracePolygon(uctx, lm, RIGHT_UNDER_EYE, w, h);
+      uctx.fill();
+    });
+    uctx.restore();
+
+    // Exclude actual eye opening & lower lashes
+    uctx.save();
+    uctx.globalCompositeOperation = 'destination-out';
+    uctx.fillStyle = '#000000';
+    uctx.strokeStyle = '#000000';
+    uctx.lineWidth = Math.max(2, Math.round(feather * 0.6));
+    uctx.filter = `blur(${Math.max(2, Math.round(feather * 0.35))}px)`;
+    faces.forEach((lm) => {
+      tracePolygon(uctx, lm, LEFT_EYE, w, h);
+      uctx.fill();
+      uctx.stroke();
+      tracePolygon(uctx, lm, RIGHT_EYE, w, h);
+      uctx.fill();
+      uctx.stroke();
+    });
+    uctx.restore();
+
+    // Soft blur layer to smooth eye-bag shadow transition
+    const blurLayer = document.createElement('canvas');
+    blurLayer.width = w;
+    blurLayer.height = h;
+    const bctx = blurLayer.getContext('2d');
+    bctx.save();
+    bctx.filter = `${filterStr ? `${filterStr} ` : ''}blur(${(2.5 + s * 6).toFixed(1)}px)`;
+    bctx.drawImage(sourceCanvas, 0, 0, w, h);
+    bctx.restore();
+    bctx.globalCompositeOperation = 'destination-in';
+    bctx.drawImage(ueMask, 0, 0);
+
+    ctx.save();
+    ctx.globalAlpha = Math.min(0.65, s * 0.62);
+    ctx.drawImage(blurLayer, dx, dy, drawRect.w, drawRect.h);
+    ctx.restore();
+
+    // Warm peach concealer lift (neutralizes cool/bluish dark circles)
+    const concealer = document.createElement('canvas');
+    concealer.width = w;
+    concealer.height = h;
+    const cctx = concealer.getContext('2d');
+    cctx.fillStyle = '#FFE4D1';
+    cctx.fillRect(0, 0, w, h);
+    cctx.globalCompositeOperation = 'destination-in';
+    cctx.drawImage(ueMask, 0, 0);
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'soft-light';
+    ctx.globalAlpha = Math.min(0.75, s * 0.72);
+    ctx.drawImage(concealer, dx, dy, drawRect.w, drawRect.h);
+    ctx.restore();
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    ctx.globalAlpha = Math.min(0.24, s * 0.22);
+    ctx.drawImage(concealer, dx, dy, drawRect.w, drawRect.h);
+    ctx.restore();
+  }
+
+  // 2. 淡化法令紋 (Soft crease lightening along nasolabial folds)
+  if (nasolabial > 0) {
+    const s = nasolabial / 100;
+    const nlMask = document.createElement('canvas');
+    nlMask.width = w;
+    nlMask.height = h;
+    const nctx = nlMask.getContext('2d');
+
+    nctx.save();
+    nctx.strokeStyle = '#FFFFFF';
+    nctx.lineCap = 'round';
+    nctx.lineJoin = 'round';
+    faces.forEach((lm) => {
+      const fw = Math.hypot((lm[454].x - lm[234].x) * w, (lm[454].y - lm[234].y) * h);
+      const bandW = Math.max(6, fw * 0.065);
+      nctx.lineWidth = bandW;
+      nctx.filter = `blur(${Math.max(3, Math.round(bandW * 0.45))}px)`;
+      tracePolyline(nctx, lm, LEFT_NASOLABIAL, w, h);
+      nctx.stroke();
+      tracePolyline(nctx, lm, RIGHT_NASOLABIAL, w, h);
+      nctx.stroke();
+    });
+    nctx.restore();
+
+    nctx.save();
+    nctx.globalCompositeOperation = 'destination-out';
+    nctx.fillStyle = '#000000';
+    nctx.filter = 'blur(2px)';
+    faces.forEach((lm) => {
+      tracePolygon(nctx, lm, LIPS, w, h);
+      nctx.fill();
+    });
+    nctx.restore();
+
+    const smoothBand = document.createElement('canvas');
+    smoothBand.width = w;
+    smoothBand.height = h;
+    const sctx = smoothBand.getContext('2d');
+    sctx.save();
+    sctx.filter = `${filterStr ? `${filterStr} ` : ''}blur(${(3 + s * 6).toFixed(1)}px)`;
+    sctx.drawImage(sourceCanvas, 0, 0, w, h);
+    sctx.restore();
+    sctx.globalCompositeOperation = 'destination-in';
+    sctx.drawImage(nlMask, 0, 0);
+
+    ctx.save();
+    ctx.globalAlpha = Math.min(0.68, s * 0.65);
+    ctx.drawImage(smoothBand, dx, dy, drawRect.w, drawRect.h);
+    ctx.restore();
+
+    const lift = document.createElement('canvas');
+    lift.width = w;
+    lift.height = h;
+    const lctx = lift.getContext('2d');
+    lctx.fillStyle = '#FFF0E4';
+    lctx.fillRect(0, 0, w, h);
+    lctx.globalCompositeOperation = 'destination-in';
+    lctx.drawImage(nlMask, 0, 0);
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'soft-light';
+    ctx.globalAlpha = Math.min(0.62, s * 0.58);
+    ctx.drawImage(lift, dx, dy, drawRect.w, drawRect.h);
+    ctx.restore();
+  }
+
+  // 3. 亮眼 (Crisp eye brightening & clarity strictly inside eye contours)
+  if (eyeBrighten > 0) {
+    const s = eyeBrighten / 100;
+    const eyeMask = document.createElement('canvas');
+    eyeMask.width = w;
+    eyeMask.height = h;
+    const ectx = eyeMask.getContext('2d');
+    ectx.save();
+    ectx.fillStyle = '#FFFFFF';
+    ectx.filter = 'blur(2px)';
+    faces.forEach((lm) => {
+      tracePolygon(ectx, lm, LEFT_EYE, w, h);
+      ectx.fill();
+      tracePolygon(ectx, lm, RIGHT_EYE, w, h);
+      ectx.fill();
+    });
+    ectx.restore();
+
+    const eyeLayer = document.createElement('canvas');
+    eyeLayer.width = w;
+    eyeLayer.height = h;
+    const elctx = eyeLayer.getContext('2d');
+    elctx.save();
+    elctx.filter = `${filterStr ? `${filterStr} ` : ''}brightness(1.12) contrast(1.14) saturate(1.06)`;
+    elctx.drawImage(sourceCanvas, 0, 0, w, h);
+    elctx.restore();
+    elctx.globalCompositeOperation = 'destination-in';
+    elctx.drawImage(eyeMask, 0, 0);
+
+    ctx.save();
+    ctx.globalAlpha = Math.min(0.85, s * 0.85);
+    ctx.drawImage(eyeLayer, dx, dy, drawRect.w, drawRect.h);
+    ctx.restore();
+  }
+
+  // 4. 自然氣色腮紅 (Soft rose-peach cheek warmth masked to skin)
+  if (blush > 0) {
+    const s = blush / 100;
+    const blushLayer = document.createElement('canvas');
+    blushLayer.width = w;
+    blushLayer.height = h;
+    const blctx = blushLayer.getContext('2d');
+
+    faces.forEach((lm) => {
+      const fw = Math.hypot((lm[454].x - lm[234].x) * w, (lm[454].y - lm[234].y) * h);
+      const r = Math.max(12, fw * 0.16);
+      const centers = [
+        { x: (lm[117].x + lm[205].x) * 0.5 * w, y: (lm[117].y + lm[205].y) * 0.5 * h },
+        { x: (lm[346].x + lm[425].x) * 0.5 * w, y: (lm[346].y + lm[425].y) * 0.5 * h }
+      ];
+      centers.forEach(({ x, y }) => {
+        const g = blctx.createRadialGradient(x, y, r * 0.08, x, y, r);
+        g.addColorStop(0, 'rgba(232, 130, 118, 0.72)');
+        g.addColorStop(0.55, 'rgba(232, 130, 118, 0.28)');
+        g.addColorStop(1, 'rgba(232, 130, 118, 0)');
+        blctx.fillStyle = g;
+        blctx.beginPath();
+        blctx.arc(x, y, r, 0, Math.PI * 2);
+        blctx.fill();
+      });
+    });
+
+    blctx.globalCompositeOperation = 'destination-in';
+    blctx.drawImage(skinMask, 0, 0);
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'soft-light';
+    ctx.globalAlpha = Math.min(0.62, s * 0.58);
+    ctx.drawImage(blushLayer, dx, dy, drawRect.w, drawRect.h);
+    ctx.restore();
+  }
+
+  // 5. 自然雙眼皮 (Soft tapered crease along upper eyelids)
+  if (doubleEyelid > 0) {
+    const s = doubleEyelid / 100;
+    const drawLidCrease = (lm, lidIndices) => {
+      const upRawX = (lm[10].x - lm[152].x) * w;
+      const upRawY = (lm[10].y - lm[152].y) * h;
+      const upLen = Math.hypot(upRawX, upRawY) || 1;
+      const upX = upRawX / upLen;
+      const upY = upRawY / upLen;
+
+      const outer = lm[lidIndices[0]];
+      const inner = lm[lidIndices[lidIndices.length - 1]];
+      const eyeW = Math.hypot((inner.x - outer.x) * w, (inner.y - outer.y) * h);
+      const maxOffset = Math.max(2, eyeW * 0.145);
+      const pts = [];
+
+      for (let i = 0; i < lidIndices.length; i += 1) {
+        const pt = lm[lidIndices[i]];
+        if (!pt) continue;
+        const t = i / (lidIndices.length - 1);
+        const arch = Math.sin(t * Math.PI); // 0 at corners, 1 at center
+        const offset = maxOffset * (0.25 + 0.75 * arch);
+        pts.push({
+          x: dx + pt.x * w + upX * offset,
+          y: dy + pt.y * h + upY * offset
+        });
+      }
+      if (pts.length < 3) return;
+
+      const strokeCurve = () => {
+        ctx.beginPath();
+        ctx.moveTo(pts[0].x, pts[0].y);
+        for (let i = 1; i < pts.length - 1; i += 1) {
+          const mx = (pts[i].x + pts[i + 1].x) * 0.5;
+          const my = (pts[i].y + pts[i + 1].y) * 0.5;
+          ctx.quadraticCurveTo(pts[i].x, pts[i].y, mx, my);
+        }
+        ctx.lineTo(pts[pts.length - 1].x, pts[pts.length - 1].y);
+        ctx.stroke();
+      };
+
+      const lineW = Math.max(1.2, eyeW * 0.032);
+
+      // Soft warm-brown crease shadow
+      ctx.save();
+      ctx.globalCompositeOperation = 'multiply';
+      ctx.strokeStyle = `rgba(92, 54, 42, ${(s * 0.52).toFixed(3)})`;
+      ctx.lineWidth = lineW;
+      ctx.lineCap = 'round';
+      ctx.filter = `blur(${Math.max(1, lineW * 0.65).toFixed(1)}px)`;
+      strokeCurve();
+      ctx.restore();
+
+      // Subtle upper-lid highlight right above crease
+      ctx.save();
+      ctx.translate(upX * lineW * 1.15, upY * lineW * 1.15);
+      ctx.globalCompositeOperation = 'screen';
+      ctx.strokeStyle = `rgba(255, 238, 224, ${(s * 0.24).toFixed(3)})`;
+      ctx.lineWidth = Math.max(1, lineW * 0.75);
+      ctx.lineCap = 'round';
+      ctx.filter = `blur(${Math.max(1, lineW * 0.7).toFixed(1)}px)`;
+      strokeCurve();
+      ctx.restore();
+    };
+
+    faces.forEach((lm) => {
+      drawLidCrease(lm, LEFT_UPPER_LID);
+      drawLidCrease(lm, RIGHT_UPPER_LID);
+    });
+  }
 }
 
 /* ============================================================
@@ -618,7 +952,8 @@ export function applyFaceWarpWebGL(canvas, faces, beauty, drawRect, personMaskCa
   const slim = beauty.slim || 0;
   const lift = beauty.lift || 0;
   const eye = beauty.eye || 0;
-  if (slim <= 0 && lift <= 0 && eye <= 0) return;
+  const slimNose = beauty.slimNose || 0;
+  if (slim <= 0 && lift <= 0 && eye <= 0 && slimNose <= 0) return;
 
   const res = getWebGLResources();
   if (!res) return;
@@ -665,42 +1000,42 @@ export function applyFaceWarpWebGL(canvas, faces, beauty, drawRect, personMaskCa
     const upX = upRawX / upLen;
     const upY = upRawY / upLen;
 
-    // 1. 大眼 (Radial enlarge centered on each eye)
+    // 1. 大眼 (Radial enlarge centered on each eye — capped natural)
     if (eye > 0) {
       const eyePairs = [[33, 133], [362, 263]];
-      const eyeStrength = (eye / 100) * 0.28;
+      const eyeStrength = (eye / 100) * 0.20;
       eyePairs.forEach(([outerIdx, innerIdx]) => {
         const p1 = toCanvasUV(lm[outerIdx]);
         const p2 = toCanvasUV(lm[innerIdx]);
         const ecx = (p1.x + p2.x) * 0.5;
         const ecy = (p1.y + p2.y) * 0.5;
         const eyeWidth = Math.max(0.01, distAspect(p1, p2, aspect));
-        pushOp(ecx, ecy, eyeWidth * 1.15, 1.0, eyeStrength, 0);
+        pushOp(ecx, ecy, eyeWidth * 1.12, 1.0, eyeStrength, 0);
       });
     }
 
-    // 2. 瘦臉 (Lower-jaw & chin-side anchors cleanly below the ears)
+    // 2. 瘦臉 (Lower-jaw & chin-side anchors — natural cap prevents pointy-chin distortion)
     if (slim > 0) {
       const jawIndices = [172, 136, 150, 397, 365, 379];
-      const slimStrength = (slim / 100) * 0.095;
-      const radius = faceWidth * 0.23;
+      const slimStrength = (slim / 100) * 0.052;
+      const radius = faceWidth * 0.22;
       jawIndices.forEach((idx) => {
         const pt = toCanvasUV(lm[idx]);
         const anchorX = pt.x + (centerLineX - pt.x) * 0.15;
         const dirX = centerLineX - anchorX;
-        const dirY = (chin.y - pt.y) * 0.18;
+        const dirY = (chin.y - pt.y) * 0.14;
         pushOp(anchorX, pt.y, radius, 0.0, dirX * slimStrength, dirY * slimStrength);
       });
     }
 
-    // 3. 拉皮緊緻 (Lower cheek upward & slightly inward — avoiding 132/361 near earlobes)
+    // 3. 拉皮緊緻 (Subtle lower-cheek & outer-eye lift — capped natural)
     if (lift > 0) {
       const cheekIndices = [172, 136, 397, 365];
-      const liftAmount = (lift / 100) * 0.075 * faceWidth;
-      const radius = faceWidth * 0.24;
+      const liftAmount = (lift / 100) * 0.042 * faceWidth;
+      const radius = faceWidth * 0.22;
       cheekIndices.forEach((idx) => {
         const pt = toCanvasUV(lm[idx]);
-        const inwardX = (centerLineX - pt.x) * (lift / 100) * 0.05;
+        const inwardX = (centerLineX - pt.x) * (lift / 100) * 0.035;
         pushOp(pt.x, pt.y, radius, 0.0, upX * liftAmount + inwardX, upY * liftAmount);
       });
 
@@ -708,6 +1043,16 @@ export function applyFaceWarpWebGL(canvas, faces, beauty, drawRect, personMaskCa
       [33, 263].forEach((idx) => {
         const pt = toCanvasUV(lm[idx]);
         pushOp(pt.x, pt.y, faceWidth * 0.14, 0.0, upX * liftAmount * 0.35, upY * liftAmount * 0.35);
+      });
+    }
+
+    // 4. 縮鼻翼 (Gentle inward pull on alar wings 129 / 358 toward nose tip)
+    if (slimNose > 0) {
+      const noseStrength = (slimNose / 100) * 0.075;
+      const radius = faceWidth * 0.14;
+      [129, 358].forEach((idx) => {
+        const pt = toCanvasUV(lm[idx]);
+        pushOp(pt.x, pt.y, radius, 0.0, (noseTip.x - pt.x) * noseStrength, 0);
       });
     }
   });

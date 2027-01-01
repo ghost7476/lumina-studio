@@ -218,11 +218,17 @@ const SOCIAL_PRESETS = [
 
 const DEFAULT_PARAMS = () => ({
   beauty: {
-    smooth: 35,
-    whiten: 20,
-    lift: 18,
-    slim: 22,
-    eye: 15,
+    smooth: 25,
+    whiten: 15,
+    darkCircles: 0,
+    nasolabial: 0,
+    eyeBrighten: 0,
+    blush: 0,
+    lift: 0,
+    slim: 0,
+    eye: 0,
+    slimNose: 0,
+    doubleEyelid: 0,
     autoBlemish: false,
     manualSpot: false,
     protectBg: true
@@ -302,7 +308,8 @@ const state = {
   showLandmarks: false,
   sourceVersion: 0,
   exporting: false,
-  filterCategory: 'all'
+  filterCategory: 'all',
+  beautyTab: 'skin'
 };
 
 // DOM references
@@ -1233,6 +1240,7 @@ function renderInspector() {
       faceIcon = 'cloud_off';
     }
     const landmarkDisabled = state.detectedFaces.length === 0;
+    const isSkinTab = state.beautyTab !== 'reshape';
     body.innerHTML = `
       <div class="control-group">
         <div class="list-item">
@@ -1241,29 +1249,50 @@ function renderInspector() {
             <span>${faceBanner}</span>
           </span>
         </div>
-        ${sliderHtml({ key: 'beauty.smooth', label: '磨皮', value: p.beauty.smooth })}
-        ${sliderHtml({ key: 'beauty.whiten', label: '美白', value: p.beauty.whiten })}
-        ${sliderHtml({ key: 'beauty.lift', label: '拉皮緊緻', value: p.beauty.lift })}
-        ${sliderHtml({ key: 'beauty.slim', label: '瘦臉', value: p.beauty.slim })}
-        ${sliderHtml({ key: 'beauty.eye', label: '大眼', value: p.beauty.eye })}
-      </div>
-      <div class="control-group">
-        <span class="section-label">瑕疵修復與偵測</span>
-        ${toggleHtml({ key: 'beauty.autoBlemish', icon: 'auto_fix_high', title: '自動去斑', desc: '柔和淡化細小斑點與膚色不均', checked: p.beauty.autoBlemish })}
-        ${toggleHtml({ key: 'beauty.manualSpot', icon: 'touch_app', title: '手動點選去斑', desc: '開啟後點擊畫布瑕疵處修補', checked: p.beauty.manualSpot })}
-        ${toggleHtml({ key: 'beauty.protectBg', icon: 'wallpaper', title: '背景保護（防拉伸）', desc: '瘦臉與拉皮時鎖定背景不被拉歪', checked: p.beauty.protectBg })}
-        <div class="toggle-card" id="landmarks-toggle-card" ${landmarkDisabled ? 'style="opacity:0.5;cursor:not-allowed;"' : ''}>
-          <div class="toggle-card-info">
-            <div class="toggle-card-title">
-              <span class="material-symbols-outlined ${state.showLandmarks && !landmarkDisabled ? 'accent-icon' : 'muted-icon'}" aria-hidden="true">grid_on</span>
-              <span>顯示人臉特徵點</span>
-            </div>
-            <span class="toggle-card-desc">${landmarkDisabled ? '匯入真人照片偵測成功後可檢視' : '預覽臉部輪廓與五官遮罩範圍'}</span>
-          </div>
-          <button type="button" class="switch" role="switch" aria-checked="${state.showLandmarks && !landmarkDisabled}" ${landmarkDisabled ? 'disabled' : ''}></button>
+        <div class="filter-cat-bar" role="tablist" aria-label="美顏分類">
+          <button type="button" role="tab" aria-selected="${isSkinTab}" class="filter-cat-pill ${isSkinTab ? 'active' : ''}" data-beauty-tab="skin">膚質精修</button>
+          <button type="button" role="tab" aria-selected="${!isSkinTab}" class="filter-cat-pill ${!isSkinTab ? 'active' : ''}" data-beauty-tab="reshape">五官塑形</button>
         </div>
-        ${p.spots.length > 0 ? `<button type="button" class="btn btn-secondary btn-xs" id="clear-spots-btn">清除手動修補點 (${p.spots.length})</button>` : ''}
       </div>
+      ${isSkinTab ? `
+        <div class="control-group">
+          ${sliderHtml({ key: 'beauty.smooth', label: '磨皮', value: p.beauty.smooth })}
+          ${sliderHtml({ key: 'beauty.whiten', label: '美白', value: p.beauty.whiten })}
+          ${sliderHtml({ key: 'beauty.darkCircles', label: '去黑眼圈／眼袋', value: p.beauty.darkCircles })}
+          ${sliderHtml({ key: 'beauty.nasolabial', label: '淡化法令紋', value: p.beauty.nasolabial })}
+          ${sliderHtml({ key: 'beauty.eyeBrighten', label: '亮眼', value: p.beauty.eyeBrighten })}
+          ${sliderHtml({ key: 'beauty.blush', label: '自然氣色', value: p.beauty.blush })}
+        </div>
+        <div class="control-group">
+          <span class="section-label">瑕疵修復與偵測</span>
+          ${toggleHtml({ key: 'beauty.autoBlemish', icon: 'auto_fix_high', title: '自動去斑', desc: '柔和淡化細小斑點與膚色不均', checked: p.beauty.autoBlemish })}
+          ${toggleHtml({ key: 'beauty.manualSpot', icon: 'touch_app', title: '手動點選去斑', desc: '開啟後點擊畫布瑕疵處修補', checked: p.beauty.manualSpot })}
+          <div class="toggle-card" id="landmarks-toggle-card" ${landmarkDisabled ? 'style="opacity:0.5;cursor:not-allowed;"' : ''}>
+            <div class="toggle-card-info">
+              <div class="toggle-card-title">
+                <span class="material-symbols-outlined ${state.showLandmarks && !landmarkDisabled ? 'accent-icon' : 'muted-icon'}" aria-hidden="true">grid_on</span>
+                <span>顯示人臉特徵點</span>
+              </div>
+              <span class="toggle-card-desc">${landmarkDisabled ? '匯入真人照片偵測成功後可檢視' : '預覽臉部輪廓與五官遮罩範圍'}</span>
+            </div>
+            <button type="button" class="switch" role="switch" aria-checked="${state.showLandmarks && !landmarkDisabled}" ${landmarkDisabled ? 'disabled' : ''}></button>
+          </div>
+          ${p.spots.length > 0 ? `<button type="button" class="btn btn-secondary btn-xs" id="clear-spots-btn">清除手動修補點 (${p.spots.length})</button>` : ''}
+        </div>
+      ` : `
+        <div class="control-group">
+          ${sliderHtml({ key: 'beauty.slim', label: '瘦臉', value: p.beauty.slim })}
+          ${sliderHtml({ key: 'beauty.lift', label: '拉皮緊緻', value: p.beauty.lift })}
+          ${sliderHtml({ key: 'beauty.eye', label: '大眼', value: p.beauty.eye })}
+          ${sliderHtml({ key: 'beauty.slimNose', label: '縮鼻翼', value: p.beauty.slimNose })}
+          ${sliderHtml({ key: 'beauty.doubleEyelid', label: '自然雙眼皮', value: p.beauty.doubleEyelid })}
+          <p class="helper-text">已限制變形幅度在自然範圍內，避免臉型過度拉尖。雙眼皮建議於正面、未戴眼鏡的照片使用效果最佳。</p>
+        </div>
+        <div class="control-group">
+          <span class="section-label">變形保護</span>
+          ${toggleHtml({ key: 'beauty.protectBg', icon: 'wallpaper', title: '背景保護（防拉伸）', desc: '瘦臉與拉皮時鎖定背景不被拉歪', checked: p.beauty.protectBg })}
+        </div>
+      `}
     `;
   } else if (state.activeTool === 'filter') {
     const visibleFilters = state.filterCategory === 'all'
@@ -1530,7 +1559,13 @@ function bindInspectorEvents() {
     });
   });
 
-  // Beauty clear spots & landmarks preview toggle
+  // Beauty sub-tabs & clear spots & landmarks preview toggle
+  body.querySelectorAll('[data-beauty-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.beautyTab = btn.dataset.beautyTab;
+      renderInspector();
+    });
+  });
   const landmarksCard = body.querySelector('#landmarks-toggle-card');
   if (landmarksCard && state.detectedFaces.length > 0) {
     landmarksCard.addEventListener('click', (e) => {
@@ -1999,7 +2034,11 @@ function resetCurrentTool() {
   const def = DEFAULT_PARAMS();
   const tool = state.activeTool;
   if (tool === 'beauty') {
-    state.params.beauty = { smooth: 0, whiten: 0, lift: 0, slim: 0, eye: 0, autoBlemish: false, manualSpot: false, protectBg: true };
+    state.params.beauty = {
+    smooth: 0, whiten: 0, darkCircles: 0, nasolabial: 0, eyeBrighten: 0, blush: 0,
+    lift: 0, slim: 0, eye: 0, slimNose: 0, doubleEyelid: 0,
+    autoBlemish: false, manualSpot: false, protectBg: true
+  };
     state.params.spots = [];
   } else if (tool === 'filter') {
     state.params.filter = def.filter;
@@ -2026,7 +2065,11 @@ function resetCurrentTool() {
 
 function resetAll() {
   state.params = DEFAULT_PARAMS();
-  state.params.beauty = { smooth: 0, whiten: 0, lift: 0, slim: 0, eye: 0, autoBlemish: false, manualSpot: false, protectBg: true };
+  state.params.beauty = {
+    smooth: 0, whiten: 0, darkCircles: 0, nasolabial: 0, eyeBrighten: 0, blush: 0,
+    lift: 0, slim: 0, eye: 0, slimNose: 0, doubleEyelid: 0,
+    autoBlemish: false, manualSpot: false, protectBg: true
+  };
   state.collageImages = [];
   pushHistory();
   renderInspector();
