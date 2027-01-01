@@ -1,4 +1,4 @@
-const CACHE_NAME = 'lumina-studio-v12';
+const CACHE_NAME = 'lumina-studio-v13';
 const ASSETS = [
   './',
   './index.html',
@@ -36,17 +36,14 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  // Network-first for same-origin app assets so updates show on the first reload
   event.respondWith(
-    caches.match(request).then((cached) => {
-      if (cached) return cached;
-      return fetch(request).then((response) => {
-        if (!response || response.status !== 200 || response.type !== 'basic') {
-          return response;
-        }
+    fetch(request).then((response) => {
+      if (response && response.status === 200 && response.type === 'basic') {
         const copy = response.clone();
         caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
-        return response;
-      }).catch(() => caches.match('./index.html'));
-    })
+      }
+      return response;
+    }).catch(() => caches.match(request).then((cached) => cached || caches.match('./index.html')))
   );
 });

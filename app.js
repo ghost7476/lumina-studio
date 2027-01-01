@@ -327,6 +327,10 @@ const state = {
   layout: localStorage.getItem('lumina-layout') || 'classic',
   activeTool: 'beauty',
   comparing: false,
+  compareSplit: 0.5,
+  isDraggingCompare: false,
+  compareOrigCanvas: null,
+  compareEditedCanvas: null,
   zoom: 1,
   panX: 0,
   panY: 0,
@@ -385,7 +389,7 @@ function cacheDom() {
     'undo-btn', 'redo-btn', 'compare-btn', 'inspector-toggle-btn',
     'theme-btn', 'theme-popover', 'export-btn',
     'tool-rail', 'canvas-stage', 'canvas-viewport', 'canvas-frame',
-    'editor-canvas', 'compare-badge', 'mode-badge', 'mode-badge-text', 'drop-overlay',
+    'editor-canvas', 'compare-badge', 'compare-divider', 'compare-handle', 'mode-badge', 'mode-badge-text', 'drop-overlay',
     'image-name', 'image-dims', 'stage-hint',
     'zoom-out-btn', 'zoom-in-btn', 'zoom-fit-btn', 'zoom-label',
     'inspector-panel', 'sheet-handle', 'inspector-icon', 'inspector-title',
@@ -468,6 +472,7 @@ function updateHistoryButtons() {
 
 function undo() {
   if (state.historyIndex <= 0) return;
+  exitCompareIfActive();
   state.historyIndex -= 1;
   state.params = cloneParams(state.history[state.historyIndex]);
   updateHistoryButtons();
@@ -478,6 +483,7 @@ function undo() {
 
 function redo() {
   if (state.historyIndex >= state.history.length - 1) return;
+  exitCompareIfActive();
   state.historyIndex += 1;
   state.params = cloneParams(state.history[state.historyIndex]);
   updateHistoryButtons();
@@ -1006,6 +1012,31 @@ function applyViewportTransform() {
   }
 }
 
+function compositeCompareSplit() {
+  const canvas = dom['editor-canvas'];
+  const orig = state.compareOrigCanvas;
+  const edited = state.compareEditedCanvas;
+  if (!canvas || !orig || !edited) return;
+  const ctx = canvas.getContext('2d');
+  const w = canvas.width;
+  const h = canvas.height;
+  const splitX = Math.max(0, Math.min(w, Math.round(w * state.compareSplit)));
+
+  ctx.clearRect(0, 0, w, h);
+  ctx.drawImage(edited, 0, 0);
+  if (splitX > 0) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, splitX, h);
+    ctx.clip();
+    ctx.drawImage(orig, 0, 0);
+    ctx.restore();
+  }
+  if (dom['compare-divider']) {
+    dom['compare-divider'].style.setProperty('--split', `${(state.compareSplit * 100).toFixed(2)}%`);
+  }
+}
+
 function renderCanvas() {
   const canvas = dom['editor-canvas'];
   const ctx = canvas.getContext('2d');
@@ -1055,7 +1086,7 @@ function renderCanvas() {
   let drawW = cropW;
   let drawH = cropH;
 
-  if (!state.comparing && socialPreset && socialPreset.ratio) {
+  if (socialPreset && socialPreset.ratio) {
     const r = socialPreset.ratio;
     if (cropW / cropH > r) {
       outW = cropW;
@@ -1078,14 +1109,19 @@ function renderCanvas() {
   canvas.height = outH;
   ctx.clearRect(0, 0, outW, outH);
 
-  // Original comparison view
-  if (state.comparing) {
-    ctx.drawImage(work, 0, 0);
-    dom['compare-badge'].hidden = false;
-    updateCanvasMeta();
-    return;
+  // Cache unedited baseline frame when split-screen comparing
+  let origSnap = null;
+  if (state.comparing && !state.exporting) {
+    origSnap = document.createElement('canvas');
+    origSnap.width = outW;
+    origSnap.height = outH;
+    const octx = origSnap.getContext('2d');
+    if (socialPreset && socialPreset.ratio) {
+      octx.fillStyle = state.params.social.bgColor;
+      octx.fillRect(0, 0, outW, outH);
+    }
+    octx.drawImage(work, drawX, drawY, drawW, drawH);
   }
-  dom['compare-badge'].hidden = true;
 
   // Social background fill
   if (socialPreset && socialPreset.ratio) {
@@ -1290,6 +1326,22 @@ function renderCanvas() {
   // Optional facial landmarks contour preview (never baked into exports)
   if (hasFaces && state.showLandmarks && state.activeTool === 'beauty' && !state.exporting) {
     drawFaceLandmarksOverlay(ctx, state.detectedFaces, drawRect);
+  }
+
+  // Interactive split-screen before/after compare composite
+  if (state.comparing && !state.exporting && origSnap) {
+    const editedSnap = document.createElement('canvas');
+    editedSnap.width = outW;
+    editedSnap.height = outH;
+    editedSnap.getContext('2d').drawImage(canvas, 0, 0);
+    state.compareOrigCanvas = origSnap;
+    state.compareEditedCanvas = editedSnap;
+    dom['compare-badge'].hidden = false;
+    dom['compare-divider'].hidden = false;
+    compositeCompareSplit();
+  } else {
+    dom['compare-badge'].hidden = true;
+    dom['compare-divider'].hidden = true;
   }
 
   // Apply viewport pan & zoom transform
@@ -1723,6 +1775,7 @@ function bindInspectorEvents() {
     const valEl = body.querySelector(`[data-val-for="${key}"]`);
     const unit = key.startsWith('mosaic.') ? 'px' : (key === 'filter.intensity' ? '%' : '');
     input.addEventListener('input', () => {
+      exitCompareIfActive();
       const v = Number(input.value);
       setParamByPath(key, v);
       if (valEl) valEl.textContent = `${v}${unit}`;
@@ -1736,6 +1789,7 @@ function bindInspectorEvents() {
     const key = card.dataset.toggleCard;
     card.addEventListener('click', (e) => {
       e.preventDefault();
+      exitCompareIfActive();
       const next = !getParamByPath(key);
       setParamByPath(key, next);
       pushHistory();
@@ -1749,6 +1803,7 @@ function bindInspectorEvents() {
     btn.addEventListener('click', () => {
       const preset = BEAUTY_PRESETS.find((bp) => bp.id === btn.dataset.beautyPreset);
       if (!preset) return;
+      exitCompareIfActive();
       const pfs = state.faceProfiles;
       const scaled = { ...preset.values, lipColor: 'adaptive' };
       if (pfs && pfs.length > 0) {
@@ -1772,6 +1827,7 @@ function bindInspectorEvents() {
   });
   body.querySelectorAll('[data-lip-color]').forEach((dot) => {
     dot.addEventListener('click', () => {
+      exitCompareIfActive();
       state.params.beauty.lipColor = dot.dataset.lipColor;
       if (state.params.beauty.lipTint === 0) {
         state.params.beauty.lipTint = 30;
@@ -1855,6 +1911,7 @@ function bindInspectorEvents() {
   });
   body.querySelectorAll('[data-filter-id]').forEach((btn) => {
     btn.addEventListener('click', () => {
+      exitCompareIfActive();
       state.params.filter.id = btn.dataset.filterId;
       pushHistory();
       renderInspector();
@@ -1865,6 +1922,7 @@ function bindInspectorEvents() {
   // Crop controls
   body.querySelectorAll('[data-crop-ratio]').forEach((btn) => {
     btn.addEventListener('click', () => {
+      exitCompareIfActive();
       state.params.crop.ratio = btn.dataset.cropRatio;
       pushHistory();
       renderInspector();
@@ -1874,6 +1932,7 @@ function bindInspectorEvents() {
   const rotL = body.querySelector('#rotate-left-btn');
   if (rotL) {
     rotL.addEventListener('click', () => {
+      exitCompareIfActive();
       state.params.crop.rotate = (state.params.crop.rotate + 270) % 360;
       pushHistory();
       renderCanvas();
@@ -1882,6 +1941,7 @@ function bindInspectorEvents() {
   const rotR = body.querySelector('#rotate-right-btn');
   if (rotR) {
     rotR.addEventListener('click', () => {
+      exitCompareIfActive();
       state.params.crop.rotate = (state.params.crop.rotate + 90) % 360;
       pushHistory();
       renderCanvas();
@@ -1890,6 +1950,7 @@ function bindInspectorEvents() {
   const flipX = body.querySelector('#flip-x-btn');
   if (flipX) {
     flipX.addEventListener('click', () => {
+      exitCompareIfActive();
       state.params.crop.flipX = !state.params.crop.flipX;
       pushHistory();
       renderInspector();
@@ -1916,6 +1977,7 @@ function bindInspectorEvents() {
   const addTextBtn = body.querySelector('#add-text-btn');
   if (addTextBtn) {
     addTextBtn.addEventListener('click', () => {
+      exitCompareIfActive();
       const txt = state.overlayDraftText.trim();
       if (!txt) {
         showToast('請先輸入文字內容');
@@ -1937,6 +1999,7 @@ function bindInspectorEvents() {
   }
   body.querySelectorAll('[data-sticker]').forEach((btn) => {
     btn.addEventListener('click', () => {
+      exitCompareIfActive();
       state.params.overlay.items.push({
         id: `ov-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
         type: 'sticker',
@@ -2029,6 +2092,7 @@ function bindInspectorEvents() {
   // Social presets
   body.querySelectorAll('[data-social-preset]').forEach((btn) => {
     btn.addEventListener('click', () => {
+      exitCompareIfActive();
       state.params.social.preset = btn.dataset.socialPreset;
       pushHistory();
       renderInspector();
@@ -2037,6 +2101,7 @@ function bindInspectorEvents() {
   });
   body.querySelectorAll('[data-social-bg]').forEach((btn) => {
     btn.addEventListener('click', () => {
+      exitCompareIfActive();
       state.params.social.bgColor = btn.dataset.socialBg;
       pushHistory();
       renderInspector();
@@ -2145,6 +2210,33 @@ function getNormalizedCanvasPoint(e) {
 function bindCanvasPointerEvents() {
   const viewport = dom['canvas-viewport'];
   const canvas = dom['editor-canvas'];
+  const compareHandle = dom['compare-handle'];
+
+  const updateCompareFromEvent = (e) => {
+    const rect = canvas.getBoundingClientRect();
+    if (!rect.width) return;
+    const ratio = (e.clientX - rect.left) / rect.width;
+    state.compareSplit = Math.max(0.02, Math.min(0.98, ratio));
+    compositeCompareSplit();
+  };
+
+  if (compareHandle) {
+    compareHandle.addEventListener('pointerdown', (e) => {
+      if (!state.comparing || e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      state.isDraggingCompare = true;
+      compareHandle.setPointerCapture(e.pointerId);
+      updateCompareFromEvent(e);
+    });
+    compareHandle.addEventListener('pointermove', (e) => {
+      if (!state.isDraggingCompare) return;
+      updateCompareFromEvent(e);
+    });
+    const endHandle = () => { state.isDraggingCompare = false; };
+    compareHandle.addEventListener('pointerup', endHandle);
+    compareHandle.addEventListener('pointercancel', endHandle);
+  }
 
   const startPan = (e) => {
     state.isPanning = true;
@@ -2181,7 +2273,14 @@ function bindCanvasPointerEvents() {
     }
 
     if (state.comparing) {
-      if (state.zoom > 1) startPan(e);
+      if (state.zoom <= 1) {
+        e.preventDefault();
+        state.isDraggingCompare = true;
+        viewport.setPointerCapture(e.pointerId);
+        updateCompareFromEvent(e);
+      } else {
+        startPan(e);
+      }
       return;
     }
 
@@ -2242,6 +2341,10 @@ function bindCanvasPointerEvents() {
   });
 
   viewport.addEventListener('pointermove', (e) => {
+    if (state.isDraggingCompare) {
+      updateCompareFromEvent(e);
+      return;
+    }
     if (state.isPanning) {
       state.panX = state.panStart.panX + (e.clientX - state.panStart.x);
       state.panY = state.panStart.panY + (e.clientY - state.panStart.y);
@@ -2265,6 +2368,9 @@ function bindCanvasPointerEvents() {
   });
 
   const endPointer = () => {
+    if (state.isDraggingCompare) {
+      state.isDraggingCompare = false;
+    }
     if (state.isPanning) {
       state.isPanning = false;
       applyViewportTransform();
@@ -2347,8 +2453,24 @@ function resetAll() {
   showToast('已重設全部調整');
 }
 
+function exitCompareIfActive() {
+  if (!state.comparing) return;
+  state.comparing = false;
+  state.isDraggingCompare = false;
+  dom['compare-btn'].setAttribute('aria-pressed', 'false');
+  dom['compare-btn'].classList.remove('active');
+  dom['footer-compare-btn'].setAttribute('aria-pressed', 'false');
+  dom['footer-compare-btn'].classList.remove('active');
+  dom['compare-badge'].hidden = true;
+  dom['compare-divider'].hidden = true;
+}
+
 function toggleCompare() {
   state.comparing = !state.comparing;
+  state.isDraggingCompare = false;
+  if (state.comparing) {
+    state.compareSplit = 0.5;
+  }
   dom['compare-btn'].setAttribute('aria-pressed', String(state.comparing));
   dom['compare-btn'].classList.toggle('active', state.comparing);
   dom['footer-compare-btn'].setAttribute('aria-pressed', String(state.comparing));
@@ -2400,7 +2522,9 @@ function downloadCanvasImage() {
    ============================================================ */
 function setupPWA() {
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
-    navigator.serviceWorker.register('./sw.js').catch(() => {});
+    navigator.serviceWorker.register('./sw.js').then((reg) => {
+      reg.update().catch(() => {});
+    }).catch(() => {});
   }
 
   window.addEventListener('beforeinstallprompt', (e) => {
@@ -2523,6 +2647,7 @@ function bindGlobalEvents() {
   dom['redo-btn'].addEventListener('click', redo);
   dom['compare-btn'].addEventListener('click', toggleCompare);
   dom['footer-compare-btn'].addEventListener('click', toggleCompare);
+  dom['compare-badge'].addEventListener('click', toggleCompare);
   dom['tool-reset-btn'].addEventListener('click', resetCurrentTool);
   dom['footer-reset-all-btn'].addEventListener('click', resetAll);
 
@@ -2610,21 +2735,25 @@ function loadDemoPortrait() {
     state.faceProfile = null;
     state.faceProfiles = [];
     state.faceCacheKey = '';
+    pushHistory();
     renderCanvas();
   };
-  img.src = './assets/demo-portrait.jpg';
+  img.onerror = () => {
+    if (state.sourceVersion !== 0 || state.sourceCanvas) return;
+    state.sourceCanvas = createDemoPortraitCanvas();
+    pushHistory();
+    renderCanvas();
+  };
+  img.src = './assets/demo-portrait.jpg?v=13';
 }
 
 function init() {
   cacheDom();
   applyTheme(state.theme);
   applyLayout(state.layout);
-  state.sourceCanvas = createDemoPortraitCanvas();
-  pushHistory();
   bindGlobalEvents();
   bindCanvasPointerEvents();
   renderInspector();
-  renderCanvas();
   setupPWA();
   loadDemoPortrait();
 }

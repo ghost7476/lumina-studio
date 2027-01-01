@@ -16,7 +16,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Alata&family=Instrument+Sans:wght@400;500;600;700&family=Noto+Sans+TC:wght@400;500;600;700&family=Red+Hat+Mono:wght@500&display=swap" rel="stylesheet">
   <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200&display=block" rel="stylesheet">
-  <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./styles.css?v=13">
 </head>
 <body>
   <div class="app-shell">
@@ -198,10 +198,21 @@
         <div id="canvas-viewport" class="canvas-viewport">
           <div id="canvas-frame" class="canvas-frame">
             <canvas id="editor-canvas" width="900" height="1200" aria-label="修圖預覽畫布"></canvas>
+            <div id="compare-divider" class="compare-divider" hidden>
+              <div class="compare-line"></div>
+              <button id="compare-handle" type="button" class="compare-handle" aria-label="左右拖拉比較原圖與修圖後">
+                <span class="material-symbols-outlined" aria-hidden="true">compare_arrows</span>
+              </button>
+              <span class="compare-tag compare-tag-left">原圖</span>
+              <span class="compare-tag compare-tag-right">修圖後</span>
+            </div>
           </div>
         </div>
 
-        <div id="compare-badge" class="compare-badge" hidden>原圖預覽</div>
+        <button id="compare-badge" type="button" class="compare-badge" hidden title="點擊返回編輯預覽">
+          <span class="material-symbols-outlined" aria-hidden="true">compare</span>
+          <span>左右拖拉對比原圖與修圖後 · 點此返回編輯</span>
+        </button>
         <div id="mode-badge" class="mode-badge">
           <span class="dot"></span>
           <span id="mode-badge-text">美顏即時預覽</span>
@@ -310,6 +321,6 @@
   <!-- Toast Notification -->
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-  <script type="module" src="./app.js"></script>
+  <script type="module" src="./app.js?v=13"></script>
 </body>
 </html>
