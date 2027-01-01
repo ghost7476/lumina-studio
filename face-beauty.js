@@ -164,7 +164,8 @@ export async function segmentPerson(canvas, faces = []) {
 
     for (let i = 0; i < mw * mh; i += 1) {
       const p = invert ? (1 - raw[i]) : raw[i];
-      const alpha = Math.round(smoothstep(0.25, 0.75, p) * 255);
+      // Tighter threshold excludes background foliage/sky pixels bordering the jawline
+      const alpha = Math.round(smoothstep(0.45, 0.85, p) * 255);
       const o = i * 4;
       d[o] = 255;
       d[o + 1] = 255;
@@ -193,7 +194,32 @@ function buildCleanBackgroundCanvas(sourceCanvas, personMaskCanvas, drawRect) {
   const cw = sourceCanvas.width;
   const ch = sourceCanvas.height;
 
-  // 1. Background-only canvas (punch out person mask with gentle feather)
+  // 0. Dilate cutout mask outward (~7–10px) so no cheek/earlobe rim remains in bgOnly
+  const maxSmall = 360;
+  const scale = Math.min(1, maxSmall / Math.max(cw, ch));
+  const sw = Math.max(1, Math.round(cw * scale));
+  const sh = Math.max(1, Math.round(ch * scale));
+
+  const dilatedMask = document.createElement('canvas');
+  dilatedMask.width = sw;
+  dilatedMask.height = sh;
+  const dctx = dilatedMask.getContext('2d');
+  dctx.save();
+  dctx.filter = 'blur(5px)';
+  dctx.drawImage(personMaskCanvas, drawRect.x * scale, drawRect.y * scale, drawRect.w * scale, drawRect.h * scale);
+  dctx.restore();
+  try {
+    const md = dctx.getImageData(0, 0, sw, sh);
+    const data = md.data;
+    for (let i = 0; i < data.length; i += 4) {
+      data[i + 3] = data[i + 3] > 18 ? 255 : 0;
+    }
+    dctx.putImageData(md, 0, 0);
+  } catch {
+    // Ignore if tainted
+  }
+
+  // 1. Background-only canvas (punch out dilated mask with gentle feather)
   const bgOnly = document.createElement('canvas');
   bgOnly.width = cw;
   bgOnly.height = ch;
@@ -202,16 +228,11 @@ function buildCleanBackgroundCanvas(sourceCanvas, personMaskCanvas, drawRect) {
 
   bctx.save();
   bctx.globalCompositeOperation = 'destination-out';
-  bctx.filter = 'blur(2px)';
-  bctx.drawImage(personMaskCanvas, drawRect.x, drawRect.y, drawRect.w, drawRect.h);
+  bctx.filter = 'blur(1.5px)';
+  bctx.drawImage(dilatedMask, 0, 0, cw, ch);
   bctx.restore();
 
   // 2. Multi-pass inward infill on a compact offscreen buffer (~360px max)
-  const maxSmall = 360;
-  const scale = Math.min(1, maxSmall / Math.max(cw, ch));
-  const sw = Math.max(1, Math.round(cw * scale));
-  const sh = Math.max(1, Math.round(ch * scale));
-
   const infill = document.createElement('canvas');
   infill.width = sw;
   infill.height = sh;
@@ -658,35 +679,35 @@ export function applyFaceWarpWebGL(canvas, faces, beauty, drawRect, personMaskCa
       });
     }
 
-    // 2. 瘦臉 (Jawline inward push — anchor shifted slightly inward for cleaner edge)
+    // 2. 瘦臉 (Lower-jaw & chin-side anchors cleanly below the ears)
     if (slim > 0) {
-      const jawIndices = [58, 172, 288, 397];
-      const slimStrength = (slim / 100) * 0.13;
-      const radius = faceWidth * 0.32;
+      const jawIndices = [172, 136, 150, 397, 365, 379];
+      const slimStrength = (slim / 100) * 0.095;
+      const radius = faceWidth * 0.23;
       jawIndices.forEach((idx) => {
         const pt = toCanvasUV(lm[idx]);
-        const anchorX = pt.x + (centerLineX - pt.x) * 0.12;
+        const anchorX = pt.x + (centerLineX - pt.x) * 0.15;
         const dirX = centerLineX - anchorX;
         const dirY = (chin.y - pt.y) * 0.18;
         pushOp(anchorX, pt.y, radius, 0.0, dirX * slimStrength, dirY * slimStrength);
       });
     }
 
-    // 3. 拉皮緊緻 (Lower cheek upward & slightly inward + subtle outer-eye lift)
+    // 3. 拉皮緊緻 (Lower cheek upward & slightly inward — avoiding 132/361 near earlobes)
     if (lift > 0) {
-      const cheekIndices = [132, 361, 136, 365];
-      const liftAmount = (lift / 100) * 0.10 * faceWidth;
-      const radius = faceWidth * 0.34;
+      const cheekIndices = [172, 136, 397, 365];
+      const liftAmount = (lift / 100) * 0.075 * faceWidth;
+      const radius = faceWidth * 0.24;
       cheekIndices.forEach((idx) => {
         const pt = toCanvasUV(lm[idx]);
-        const inwardX = (centerLineX - pt.x) * (lift / 100) * 0.06;
+        const inwardX = (centerLineX - pt.x) * (lift / 100) * 0.05;
         pushOp(pt.x, pt.y, radius, 0.0, upX * liftAmount + inwardX, upY * liftAmount);
       });
 
       // Subtle outer-eye / temple lift
       [33, 263].forEach((idx) => {
         const pt = toCanvasUV(lm[idx]);
-        pushOp(pt.x, pt.y, faceWidth * 0.18, 0.0, upX * liftAmount * 0.42, upY * liftAmount * 0.42);
+        pushOp(pt.x, pt.y, faceWidth * 0.14, 0.0, upX * liftAmount * 0.35, upY * liftAmount * 0.35);
       });
     }
   });
