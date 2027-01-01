@@ -191,23 +191,6 @@ export async function segmentPerson(canvas, faces = []) {
 }
 
 /**
- * Targeted localized facial retouching powered by 468+ MediaPipe landmarks:
- * - 去黑眼圈／眼袋 (darkCircles)
- * - 淡化法令紋 (nasolabial)
- * - 亮眼 (eyeBrighten)
- * - 自然氣色腮紅 (blush)
- */
-export function applyTargetedFaceRetouch(ctx, sourceCanvas, faces, beauty, filterStr, drawRect, existingSkinMask = null) {
-  if (!faces || faces.length === 0) return;
-  const {
-    darkCircles = 0,
-    nasolabial = 0,
-    eyeBrighten = 0,
-    blush = 0
-  } = beauty;
-  if (darkCircles <= 0 && nasolabial <= 0 && eyeBrighten <= 0 && blush <= 0) return;
-
-/**
  * Detect facial landmarks on an HTMLCanvasElement.
  * Returns Array<Array<{x, y, z}>> (empty array if no face or on error).
  */
@@ -410,7 +393,7 @@ export function applySkinMaskBeauty(ctx, sourceCanvas, faces, beauty, filterStr,
     ctx.restore();
   }
 
-  // 4. Targeted localized facial retouching (dark circles, nasolabial, eye brighten, blush, double eyelid)
+  // 4. Targeted localized facial retouching (dark circles, nasolabial, eye brighten, blush)
   applyTargetedFaceRetouch(ctx, sourceCanvas, faces, beauty, filterStr, drawRect, skinMask);
 }
 
@@ -433,7 +416,6 @@ function tracePolyline(ctx, landmarks, indices, width, height) {
  * - 淡化法令紋 (nasolabial)
  * - 亮眼 (eyeBrighten)
  * - 自然氣色腮紅 (blush)
- * - 自然雙眼皮 (doubleEyelid)
  */
 export function applyTargetedFaceRetouch(ctx, sourceCanvas, faces, beauty, filterStr, drawRect, existingSkinMask = null) {
   if (!faces || faces.length === 0) return;
@@ -441,10 +423,9 @@ export function applyTargetedFaceRetouch(ctx, sourceCanvas, faces, beauty, filte
     darkCircles = 0,
     nasolabial = 0,
     eyeBrighten = 0,
-    blush = 0,
-    doubleEyelid = 0
+    blush = 0
   } = beauty;
-  if (darkCircles <= 0 && nasolabial <= 0 && eyeBrighten <= 0 && blush <= 0 && doubleEyelid <= 0) return;
+  if (darkCircles <= 0 && nasolabial <= 0 && eyeBrighten <= 0 && blush <= 0) return;
 
   const w = Math.max(1, Math.round(drawRect.w));
   const h = Math.max(1, Math.round(drawRect.h));
