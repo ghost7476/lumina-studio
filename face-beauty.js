@@ -20,6 +20,10 @@ export const LEFT_UNDER_EYE = [33, 7, 163, 144, 145, 153, 154, 155, 133, 128, 12
 export const RIGHT_UNDER_EYE = [362, 382, 381, 380, 374, 373, 390, 249, 263, 340, 346, 347, 348, 349, 350, 357];
 export const LEFT_NASOLABIAL = [129, 203, 206, 216, 212];
 export const RIGHT_NASOLABIAL = [358, 423, 426, 436, 432];
+export const INNER_LIPS = [78, 191, 80, 81, 82, 13, 312, 311, 310, 415, 308, 324, 318, 402, 317, 14, 87, 178, 88, 95];
+export const NOSE_BRIDGE = [168, 6, 197, 195, 5, 4];
+export const LEFT_NOSE_SIDE = [193, 122, 196, 3, 236, 198];
+export const RIGHT_NOSE_SIDE = [417, 351, 419, 248, 456, 420];
 
 let landmarkerInstance = null;
 let landmarkerPromise = null;
@@ -269,8 +273,25 @@ function buildSkinMaskCanvas(faces, width, height) {
  */
 export function applySkinMaskBeauty(ctx, sourceCanvas, faces, beauty, filterStr, drawRect) {
   if (!faces || faces.length === 0) return;
-  const { smooth = 0, whiten = 0, autoBlemish = false } = beauty;
-  if (smooth <= 0 && whiten <= 0 && !autoBlemish) return;
+  const {
+    smooth = 0,
+    whiten = 0,
+    autoBlemish = false,
+    darkCircles = 0,
+    nasolabial = 0,
+    eyeBrighten = 0,
+    blush = 0,
+    faceLight = 0,
+    antiShine = 0,
+    contour = 0,
+    browEnhance = 0,
+    lipTint = 0,
+    teethWhiten = 0
+  } = beauty;
+  const hasAny = smooth > 0 || whiten > 0 || autoBlemish || darkCircles > 0 || nasolabial > 0
+    || eyeBrighten > 0 || blush > 0 || faceLight > 0 || antiShine > 0 || contour > 0
+    || browEnhance > 0 || lipTint > 0 || teethWhiten > 0;
+  if (!hasAny) return;
 
   const w = Math.max(1, Math.round(drawRect.w));
   const h = Math.max(1, Math.round(drawRect.h));
@@ -423,9 +444,18 @@ export function applyTargetedFaceRetouch(ctx, sourceCanvas, faces, beauty, filte
     darkCircles = 0,
     nasolabial = 0,
     eyeBrighten = 0,
-    blush = 0
+    blush = 0,
+    faceLight = 0,
+    antiShine = 0,
+    contour = 0,
+    browEnhance = 0,
+    lipTint = 0,
+    lipColor = '#D15B66',
+    teethWhiten = 0
   } = beauty;
-  if (darkCircles <= 0 && nasolabial <= 0 && eyeBrighten <= 0 && blush <= 0) return;
+  if (darkCircles <= 0 && nasolabial <= 0 && eyeBrighten <= 0 && blush <= 0
+    && faceLight <= 0 && antiShine <= 0 && contour <= 0 && browEnhance <= 0
+    && lipTint <= 0 && teethWhiten <= 0) return;
 
   const w = Math.max(1, Math.round(drawRect.w));
   const h = Math.max(1, Math.round(drawRect.h));
@@ -646,6 +676,327 @@ export function applyTargetedFaceRetouch(ctx, sourceCanvas, faces, beauty, filte
     ctx.globalAlpha = Math.min(0.62, s * 0.58);
     ctx.drawImage(blushLayer, dx, dy, drawRect.w, drawRect.h);
     ctx.restore();
+  }
+
+  // 5. 人臉補光 (Studio soft fill light strictly on face oval, never blowing out background)
+  if (faceLight > 0) {
+    const s = faceLight / 100;
+    const lightMask = document.createElement('canvas');
+    lightMask.width = w;
+    lightMask.height = h;
+    const lmctx = lightMask.getContext('2d');
+    const feather = Math.max(8, Math.min(36, Math.round(Math.min(w, h) * 0.03)));
+
+    lmctx.save();
+    lmctx.filter = `blur(${feather}px)`;
+    faces.forEach((lm) => {
+      const cx = lm[1].x * w;
+      const cy = (lm[1].y * 0.7 + lm[168].y * 0.3) * h;
+      const fw = Math.hypot((lm[454].x - lm[234].x) * w, (lm[454].y - lm[234].y) * h);
+      const fh = Math.hypot((lm[152].x - lm[10].x) * h, (lm[152].y - lm[10].y) * w);
+      const rx = Math.max(24, fw * 0.78);
+      const ry = Math.max(28, fh * 0.72);
+      const g = lmctx.createRadialGradient(cx, cy, Math.min(rx, ry) * 0.15, cx, cy, Math.max(rx, ry));
+      g.addColorStop(0, '#FFF7EE');
+      g.addColorStop(0.65, 'rgba(255, 244, 232, 0.75)');
+      g.addColorStop(1, 'rgba(255, 244, 232, 0)');
+      lmctx.fillStyle = g;
+      lmctx.beginPath();
+      lmctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+      lmctx.fill();
+    });
+    lmctx.restore();
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'soft-light';
+    ctx.globalAlpha = Math.min(0.85, s * 0.80);
+    ctx.drawImage(lightMask, dx, dy, drawRect.w, drawRect.h);
+    ctx.restore();
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    ctx.globalAlpha = Math.min(0.24, s * 0.22);
+    ctx.drawImage(lightMask, dx, dy, drawRect.w, drawRect.h);
+    ctx.restore();
+  }
+
+  // 6. 去油光 (Suppress specular T-zone shine hotspots toward local matte skin tone)
+  if (antiShine > 0) {
+    const s = antiShine / 100;
+    const scale = Math.min(1, 640 / Math.max(w, h));
+    const sw = Math.max(1, Math.round(w * scale));
+    const sh = Math.max(1, Math.round(h * scale));
+
+    const origSmall = document.createElement('canvas');
+    origSmall.width = sw;
+    origSmall.height = sh;
+    const octx = origSmall.getContext('2d');
+    octx.drawImage(ctx.canvas, dx, dy, drawRect.w, drawRect.h, 0, 0, sw, sh);
+
+    const blurSmall = document.createElement('canvas');
+    blurSmall.width = sw;
+    blurSmall.height = sh;
+    const bctx = blurSmall.getContext('2d');
+    bctx.filter = `blur(${Math.max(4, Math.round(Math.min(sw, sh) * 0.025))}px)`;
+    bctx.drawImage(origSmall, 0, 0);
+    bctx.filter = 'none';
+
+    const maskSmall = document.createElement('canvas');
+    maskSmall.width = sw;
+    maskSmall.height = sh;
+    maskSmall.getContext('2d').drawImage(skinMask, 0, 0, sw, sh);
+
+    try {
+      const origData = octx.getImageData(0, 0, sw, sh);
+      const blurData = bctx.getImageData(0, 0, sw, sh);
+      const maskData = maskSmall.getContext('2d').getImageData(0, 0, sw, sh);
+      const od = origData.data;
+      const bd = blurData.data;
+      const md = maskData.data;
+      const out = new Uint8ClampedArray(od.length);
+
+      for (let i = 0; i < od.length; i += 4) {
+        const ma = md[i + 3] / 255;
+        if (ma < 0.15) continue;
+        const lumO = od[i] * 0.299 + od[i + 1] * 0.587 + od[i + 2] * 0.114;
+        const lumB = bd[i] * 0.299 + bd[i + 1] * 0.587 + bd[i + 2] * 0.114;
+        if (lumO > 176 && lumO - lumB > 6) {
+          const factor = Math.min(0.85, ((lumO - 176) / 60 + (lumO - lumB) / 40) * 0.55) * s * ma;
+          // Matte down toward slightly darkened local skin tone
+          out[i] = Math.round(bd[i] * 0.94);
+          out[i + 1] = Math.round(bd[i + 1] * 0.94);
+          out[i + 2] = Math.round(bd[i + 2] * 0.94);
+          out[i + 3] = Math.round(factor * 255);
+        }
+      }
+
+      const patch = document.createElement('canvas');
+      patch.width = sw;
+      patch.height = sh;
+      patch.getContext('2d').putImageData(new ImageData(out, sw, sh), 0, 0);
+      ctx.save();
+      ctx.drawImage(patch, dx, dy, drawRect.w, drawRect.h);
+      ctx.restore();
+    } catch {
+      // Ignore if tainted
+    }
+  }
+
+  // 7. 立體修容 (Nose bridge + forehead/chin highlights, nose sides + outer jaw shadows)
+  if (contour > 0) {
+    const s = contour / 100;
+
+    // Shadows (multiply, masked to skinMask)
+    const shLayer = document.createElement('canvas');
+    shLayer.width = w;
+    shLayer.height = h;
+    const shctx = shLayer.getContext('2d');
+
+    faces.forEach((lm) => {
+      const fw = Math.hypot((lm[454].x - lm[234].x) * w, (lm[454].y - lm[234].y) * h);
+      shctx.save();
+      shctx.strokeStyle = 'rgba(92, 62, 48, 0.75)';
+      shctx.lineCap = 'round';
+      shctx.lineJoin = 'round';
+      shctx.lineWidth = Math.max(4, fw * 0.055);
+      shctx.filter = `blur(${Math.max(4, Math.round(fw * 0.032))}px)`;
+      tracePolyline(shctx, lm, LEFT_NOSE_SIDE, w, h);
+      shctx.stroke();
+      tracePolyline(shctx, lm, RIGHT_NOSE_SIDE, w, h);
+      shctx.stroke();
+
+      shctx.lineWidth = Math.max(8, fw * 0.11);
+      shctx.strokeStyle = 'rgba(84, 56, 44, 0.65)';
+      shctx.filter = `blur(${Math.max(6, Math.round(fw * 0.055))}px)`;
+      tracePolyline(shctx, lm, [172, 136, 150], w, h);
+      shctx.stroke();
+      tracePolyline(shctx, lm, [397, 365, 379], w, h);
+      shctx.stroke();
+      shctx.restore();
+    });
+    shctx.globalCompositeOperation = 'destination-in';
+    shctx.drawImage(skinMask, 0, 0);
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.globalAlpha = Math.min(0.45, s * 0.42);
+    ctx.drawImage(shLayer, dx, dy, drawRect.w, drawRect.h);
+    ctx.restore();
+
+    // Highlights (soft-light + subtle screen, masked to skinMask)
+    const hiLayer = document.createElement('canvas');
+    hiLayer.width = w;
+    hiLayer.height = h;
+    const hictx = hiLayer.getContext('2d');
+
+    faces.forEach((lm) => {
+      const fw = Math.hypot((lm[454].x - lm[234].x) * w, (lm[454].y - lm[234].y) * h);
+      hictx.save();
+      hictx.strokeStyle = '#FFF9F2';
+      hictx.lineCap = 'round';
+      hictx.lineJoin = 'round';
+      hictx.lineWidth = Math.max(3, fw * 0.042);
+      hictx.filter = `blur(${Math.max(3, Math.round(fw * 0.025))}px)`;
+      tracePolyline(hictx, lm, NOSE_BRIDGE, w, h);
+      hictx.stroke();
+
+      hictx.filter = `blur(${Math.max(6, Math.round(fw * 0.045))}px)`;
+      hictx.fillStyle = '#FFF9F2';
+      // Forehead center (151) & chin (199)
+      [[151, 0.14], [199, 0.085]].forEach(([idx, ratio]) => {
+        const pt = lm[idx];
+        if (!pt) return;
+        hictx.beginPath();
+        hictx.ellipse(pt.x * w, pt.y * h, fw * ratio, fw * ratio * 0.65, 0, 0, Math.PI * 2);
+        hictx.fill();
+      });
+      hictx.restore();
+    });
+    hictx.globalCompositeOperation = 'destination-in';
+    hictx.drawImage(skinMask, 0, 0);
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'soft-light';
+    ctx.globalAlpha = Math.min(0.62, s * 0.58);
+    ctx.drawImage(hiLayer, dx, dy, drawRect.w, drawRect.h);
+    ctx.restore();
+  }
+
+  // 8. 眉毛加深 (Darken & sharpen eyebrows strictly inside brow masks)
+  if (browEnhance > 0) {
+    const s = browEnhance / 100;
+    const browMask = document.createElement('canvas');
+    browMask.width = w;
+    browMask.height = h;
+    const bmctx = browMask.getContext('2d');
+    bmctx.save();
+    bmctx.fillStyle = '#FFFFFF';
+    bmctx.filter = 'blur(2.5px)';
+    faces.forEach((lm) => {
+      tracePolygon(bmctx, lm, LEFT_EYEBROW, w, h);
+      bmctx.fill();
+      tracePolygon(bmctx, lm, RIGHT_EYEBROW, w, h);
+      bmctx.fill();
+    });
+    bmctx.restore();
+
+    const browLayer = document.createElement('canvas');
+    browLayer.width = w;
+    browLayer.height = h;
+    const brctx = browLayer.getContext('2d');
+    brctx.save();
+    brctx.filter = `${filterStr ? `${filterStr} ` : ''}brightness(0.76) contrast(1.28)`;
+    brctx.drawImage(sourceCanvas, 0, 0, w, h);
+    brctx.restore();
+    brctx.globalCompositeOperation = 'destination-in';
+    brctx.drawImage(browMask, 0, 0);
+
+    ctx.save();
+    ctx.globalAlpha = Math.min(0.82, s * 0.78);
+    ctx.drawImage(browLayer, dx, dy, drawRect.w, drawRect.h);
+    ctx.restore();
+  }
+
+  // 9. 自然潤唇 (Natural lip tint excluding inner mouth/teeth)
+  if (lipTint > 0) {
+    const s = lipTint / 100;
+    const lipMask = document.createElement('canvas');
+    lipMask.width = w;
+    lipMask.height = h;
+    const lpctx = lipMask.getContext('2d');
+    lpctx.save();
+    lpctx.fillStyle = lipColor || '#D15B66';
+    lpctx.filter = 'blur(2px)';
+    faces.forEach((lm) => {
+      tracePolygon(lpctx, lm, LIPS, w, h);
+      lpctx.fill();
+    });
+    lpctx.restore();
+
+    // Punch out inner mouth / teeth
+    lpctx.save();
+    lpctx.globalCompositeOperation = 'destination-out';
+    lpctx.fillStyle = '#000000';
+    lpctx.filter = 'blur(1.5px)';
+    faces.forEach((lm) => {
+      tracePolygon(lpctx, lm, INNER_LIPS, w, h);
+      lpctx.fill();
+    });
+    lpctx.restore();
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.globalAlpha = Math.min(0.45, s * 0.42);
+    ctx.drawImage(lipMask, dx, dy, drawRect.w, drawRect.h);
+    ctx.restore();
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'soft-light';
+    ctx.globalAlpha = Math.min(0.55, s * 0.50);
+    ctx.drawImage(lipMask, dx, dy, drawRect.w, drawRect.h);
+    ctx.restore();
+  }
+
+  // 10. 牙齒美白 (De-yellow & brighten tooth pixels inside INNER_LIPS only)
+  if (teethWhiten > 0) {
+    const s = teethWhiten / 100;
+    const scale = Math.min(1, 640 / Math.max(w, h));
+    const sw = Math.max(1, Math.round(w * scale));
+    const sh = Math.max(1, Math.round(h * scale));
+
+    const mouthMask = document.createElement('canvas');
+    mouthMask.width = sw;
+    mouthMask.height = sh;
+    const mmctx = mouthMask.getContext('2d');
+    mmctx.save();
+    mmctx.fillStyle = '#FFFFFF';
+    mmctx.filter = 'blur(1.5px)';
+    faces.forEach((lm) => {
+      tracePolygon(mmctx, lm, INNER_LIPS, sw, sh);
+      mmctx.fill();
+    });
+    mmctx.restore();
+
+    const mouthSrc = document.createElement('canvas');
+    mouthSrc.width = sw;
+    mouthSrc.height = sh;
+    const msctx = mouthSrc.getContext('2d');
+    msctx.drawImage(ctx.canvas, dx, dy, drawRect.w, drawRect.h, 0, 0, sw, sh);
+
+    try {
+      const srcData = msctx.getImageData(0, 0, sw, sh);
+      const mData = mmctx.getImageData(0, 0, sw, sh);
+      const sd = srcData.data;
+      const md = mData.data;
+      const out = new Uint8ClampedArray(sd.length);
+
+      for (let i = 0; i < sd.length; i += 4) {
+        const ma = md[i + 3] / 255;
+        if (ma < 0.15) continue;
+        const r = sd[i];
+        const g = sd[i + 1];
+        const b = sd[i + 2];
+        const lum = r * 0.299 + g * 0.587 + b * 0.114;
+        // Target brighter, slightly yellow teeth while ignoring dark mouth cavities/red tongues
+        if (lum > 105 && r >= b - 8 && (r - g) < 55) {
+          const boost = 1 + 0.28 * s;
+          out[i] = Math.min(255, Math.round(r * (1 + 0.12 * s)));
+          out[i + 1] = Math.min(255, Math.round(g * (1 + 0.18 * s)));
+          out[i + 2] = Math.min(255, Math.round(b * boost));
+          out[i + 3] = Math.round(Math.min(0.9, s * 0.85) * ma * 255);
+        }
+      }
+
+      const patch = document.createElement('canvas');
+      patch.width = sw;
+      patch.height = sh;
+      patch.getContext('2d').putImageData(new ImageData(out, sw, sh), 0, 0);
+      ctx.save();
+      ctx.drawImage(patch, dx, dy, drawRect.w, drawRect.h);
+      ctx.restore();
+    } catch {
+      // Ignore if tainted
+    }
   }
 }
 

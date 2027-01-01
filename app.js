@@ -208,6 +208,56 @@ const FILTERS = [
 
 const STICKERS = ['✨', '🤍', '🌿', '☕', '📷', '🎀', '☀️', '⭐', '🌸', '🔥'];
 
+const LIP_COLORS = [
+  { hex: '#D15B66', name: '自然紅潤' },
+  { hex: '#C46D6A', name: '豆沙粉' },
+  { hex: '#DC6B4A', name: '暖元氣橘' },
+  { hex: '#B54858', name: '復古玫紅' }
+];
+
+const BEAUTY_PRESETS = [
+  {
+    id: 'natural',
+    name: '自然微修',
+    values: {
+      smooth: 25, whiten: 12, faceLight: 15, antiShine: 15,
+      darkCircles: 35, nasolabial: 20, contour: 0,
+      slim: 0, lift: 0, eye: 0, slimNose: 0,
+      eyeBrighten: 30, browEnhance: 10, blush: 0, lipTint: 0, teethWhiten: 0
+    }
+  },
+  {
+    id: 'gentleman',
+    name: '質感男神',
+    values: {
+      smooth: 18, whiten: 8, faceLight: 22, antiShine: 48,
+      darkCircles: 45, nasolabial: 25, contour: 32,
+      slim: 15, lift: 15, eye: 0, slimNose: 0,
+      eyeBrighten: 25, browEnhance: 42, blush: 0, lipTint: 0, teethWhiten: 20
+    }
+  },
+  {
+    id: 'portrait',
+    name: '通透寫真',
+    values: {
+      smooth: 42, whiten: 28, faceLight: 35, antiShine: 25,
+      darkCircles: 50, nasolabial: 30, contour: 25,
+      slim: 20, lift: 20, eye: 15, slimNose: 12,
+      eyeBrighten: 42, browEnhance: 20, blush: 30, lipTint: 35, teethWhiten: 25
+    }
+  },
+  {
+    id: 'vitality',
+    name: '元氣自拍',
+    values: {
+      smooth: 35, whiten: 22, faceLight: 30, antiShine: 20,
+      darkCircles: 40, nasolabial: 20, contour: 20,
+      slim: 30, lift: 28, eye: 25, slimNose: 15,
+      eyeBrighten: 48, browEnhance: 22, blush: 42, lipTint: 32, teethWhiten: 30
+    }
+  }
+];
+
 const SOCIAL_PRESETS = [
   { id: 'none', name: '原始比例', ratio: null },
   { id: 'ig-post', name: 'IG 貼文 1:1', ratio: 1 },
@@ -220,10 +270,17 @@ const DEFAULT_PARAMS = () => ({
   beauty: {
     smooth: 25,
     whiten: 15,
+    faceLight: 0,
+    antiShine: 0,
     darkCircles: 0,
     nasolabial: 0,
+    contour: 0,
     eyeBrighten: 0,
+    browEnhance: 0,
     blush: 0,
+    lipTint: 0,
+    lipColor: '#D15B66',
+    teethWhiten: 0,
     lift: 0,
     slim: 0,
     eye: 0,
@@ -1248,19 +1305,28 @@ function renderInspector() {
             <span>${faceBanner}</span>
           </span>
         </div>
+        <span class="section-label">一鍵美顏預設</span>
+        <div class="chip-grid">
+          ${BEAUTY_PRESETS.map((bp) => `
+            <button type="button" class="chip-btn" data-beauty-preset="${bp.id}">
+              <span>${bp.name}</span>
+            </button>
+          `).join('')}
+        </div>
         <div class="filter-cat-bar" role="tablist" aria-label="美顏分類">
-          <button type="button" role="tab" aria-selected="${isSkinTab}" class="filter-cat-pill ${isSkinTab ? 'active' : ''}" data-beauty-tab="skin">膚質精修</button>
-          <button type="button" role="tab" aria-selected="${!isSkinTab}" class="filter-cat-pill ${!isSkinTab ? 'active' : ''}" data-beauty-tab="reshape">五官塑形</button>
+          <button type="button" role="tab" aria-selected="${isSkinTab}" class="filter-cat-pill ${isSkinTab ? 'active' : ''}" data-beauty-tab="skin">膚質與光影</button>
+          <button type="button" role="tab" aria-selected="${!isSkinTab}" class="filter-cat-pill ${!isSkinTab ? 'active' : ''}" data-beauty-tab="reshape">五官與氣色</button>
         </div>
       </div>
       ${isSkinTab ? `
         <div class="control-group">
+          ${sliderHtml({ key: 'beauty.faceLight', label: '人臉補光', value: p.beauty.faceLight })}
           ${sliderHtml({ key: 'beauty.smooth', label: '磨皮', value: p.beauty.smooth })}
           ${sliderHtml({ key: 'beauty.whiten', label: '美白', value: p.beauty.whiten })}
+          ${sliderHtml({ key: 'beauty.antiShine', label: '去油光', value: p.beauty.antiShine })}
           ${sliderHtml({ key: 'beauty.darkCircles', label: '去黑眼圈／眼袋', value: p.beauty.darkCircles })}
           ${sliderHtml({ key: 'beauty.nasolabial', label: '淡化法令紋', value: p.beauty.nasolabial })}
-          ${sliderHtml({ key: 'beauty.eyeBrighten', label: '亮眼', value: p.beauty.eyeBrighten })}
-          ${sliderHtml({ key: 'beauty.blush', label: '自然氣色', value: p.beauty.blush })}
+          ${sliderHtml({ key: 'beauty.contour', label: '立體修容', value: p.beauty.contour })}
         </div>
         <div class="control-group">
           <span class="section-label">瑕疵修復與偵測</span>
@@ -1284,6 +1350,16 @@ function renderInspector() {
           ${sliderHtml({ key: 'beauty.lift', label: '拉皮緊緻', value: p.beauty.lift })}
           ${sliderHtml({ key: 'beauty.eye', label: '大眼', value: p.beauty.eye })}
           ${sliderHtml({ key: 'beauty.slimNose', label: '縮鼻翼', value: p.beauty.slimNose })}
+          ${sliderHtml({ key: 'beauty.eyeBrighten', label: '亮眼', value: p.beauty.eyeBrighten })}
+          ${sliderHtml({ key: 'beauty.browEnhance', label: '眉毛加深', value: p.beauty.browEnhance })}
+          ${sliderHtml({ key: 'beauty.blush', label: '自然氣色', value: p.beauty.blush })}
+          ${sliderHtml({ key: 'beauty.lipTint', label: '自然潤唇', value: p.beauty.lipTint })}
+          <div class="color-row" aria-label="唇色選擇">
+            ${LIP_COLORS.map((c) => `
+              <button type="button" class="color-dot ${p.beauty.lipColor === c.hex ? 'active' : ''}" data-lip-color="${c.hex}" style="background:${c.hex}" title="${c.name}" aria-label="${c.name}"></button>
+            `).join('')}
+          </div>
+          ${sliderHtml({ key: 'beauty.teethWhiten', label: '牙齒美白', value: p.beauty.teethWhiten })}
           <p class="helper-text">已限制變形幅度在自然範圍內，避免臉型過度拉尖。</p>
         </div>
         <div class="control-group">
@@ -1557,7 +1633,29 @@ function bindInspectorEvents() {
     });
   });
 
-  // Beauty sub-tabs & clear spots & landmarks preview toggle
+  // Beauty presets, lip shades, sub-tabs & clear spots & landmarks preview toggle
+  body.querySelectorAll('[data-beauty-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const preset = BEAUTY_PRESETS.find((bp) => bp.id === btn.dataset.beautyPreset);
+      if (!preset) return;
+      Object.assign(state.params.beauty, preset.values);
+      pushHistory();
+      renderInspector();
+      renderCanvas();
+      showToast(`已套用「${preset.name}」`);
+    });
+  });
+  body.querySelectorAll('[data-lip-color]').forEach((dot) => {
+    dot.addEventListener('click', () => {
+      state.params.beauty.lipColor = dot.dataset.lipColor;
+      if (state.params.beauty.lipTint === 0) {
+        state.params.beauty.lipTint = 30;
+      }
+      pushHistory();
+      renderInspector();
+      renderCanvas();
+    });
+  });
   body.querySelectorAll('[data-beauty-tab]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.beautyTab = btn.dataset.beautyTab;
@@ -2033,7 +2131,8 @@ function resetCurrentTool() {
   const tool = state.activeTool;
   if (tool === 'beauty') {
     state.params.beauty = {
-    smooth: 0, whiten: 0, darkCircles: 0, nasolabial: 0, eyeBrighten: 0, blush: 0,
+    smooth: 0, whiten: 0, faceLight: 0, antiShine: 0, darkCircles: 0, nasolabial: 0, contour: 0,
+    eyeBrighten: 0, browEnhance: 0, blush: 0, lipTint: 0, lipColor: '#D15B66', teethWhiten: 0,
     lift: 0, slim: 0, eye: 0, slimNose: 0,
     autoBlemish: false, manualSpot: false, protectBg: true
   };
@@ -2064,7 +2163,8 @@ function resetCurrentTool() {
 function resetAll() {
   state.params = DEFAULT_PARAMS();
   state.params.beauty = {
-    smooth: 0, whiten: 0, darkCircles: 0, nasolabial: 0, eyeBrighten: 0, blush: 0,
+    smooth: 0, whiten: 0, faceLight: 0, antiShine: 0, darkCircles: 0, nasolabial: 0, contour: 0,
+    eyeBrighten: 0, browEnhance: 0, blush: 0, lipTint: 0, lipColor: '#D15B66', teethWhiten: 0,
     lift: 0, slim: 0, eye: 0, slimNose: 0,
     autoBlemish: false, manualSpot: false, protectBg: true
   };
