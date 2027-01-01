@@ -1,0 +1,20 @@
+{
+  "name": "Lumina Studio",
+  "short_name": "Lumina",
+  "description": "溫潤極簡的網頁版與 PWA 修圖工作室，支援美顏、調色、濾鏡、裁切、馬賽克、文字貼紙、拼圖、社群配圖與批次處理。",
+  "lang": "zh-Hant",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#FFF8F5",
+  "theme_color": "#8C4E3F",
+  "icons": [
+    {
+      "src": "./icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

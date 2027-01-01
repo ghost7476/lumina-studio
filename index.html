@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="zh-Hant" data-theme="warm-light" data-layout="classic">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#8C4E3F">
+  <meta name="description" content="Lumina Studio — 溫潤極簡的網頁版與 PWA 修圖工作室，支援美顏、調色、濾鏡、裁切、馬賽克、文字貼紙、拼圖、社群配圖與批次處理。">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Lumina Studio">
+  <title>Lumina Studio — 網頁版與 PWA 修圖工作室</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" type="image/svg+xml" href="./icons/icon.svg">
+  <link rel="apple-touch-icon" href="./icons/icon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Alata&family=Instrument+Sans:wght@400;500;600;700&family=Noto+Sans+TC:wght@400;500;600;700&family=Red+Hat+Mono:wght@500&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200&display=block" rel="stylesheet">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Studio Action Bar -->
+    <header class="topbar">
+      <div class="topbar-group topbar-left">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">
+            <span class="material-symbols-outlined">auto_awesome</span>
+          </div>
+          <span class="brand-name">Lumina Studio</span>
+        </div>
+
+        <div class="divider desktop-only" aria-hidden="true"></div>
+
+        <label class="btn btn-secondary btn-compact" for="image-file-input">
+          <span class="material-symbols-outlined" aria-hidden="true">add_photo_alternate</span>
+          <span class="btn-label">匯入圖片</span>
+        </label>
+        <input id="image-file-input" type="file" accept="image/*" hidden>
+
+        <button id="pwa-status-btn" type="button" class="status-chip desktop-only" title="PWA 狀態">
+          <span class="material-symbols-outlined" aria-hidden="true">offline_pin</span>
+          <span id="pwa-status-text">離線就緒</span>
+        </button>
+      </div>
+
+      <div class="topbar-group topbar-center">
+        <button id="undo-btn" type="button" class="btn btn-secondary btn-icon-label" title="復原 (Ctrl+Z)" disabled>
+          <span class="material-symbols-outlined" aria-hidden="true">undo</span>
+          <span class="btn-label desktop-xl-only">復原</span>
+        </button>
+        <button id="redo-btn" type="button" class="btn btn-secondary btn-icon-label" title="重做 (Ctrl+Y)" disabled>
+          <span class="material-symbols-outlined" aria-hidden="true">redo</span>
+          <span class="btn-label desktop-xl-only">重做</span>
+        </button>
+        <button id="compare-btn" type="button" class="btn btn-secondary btn-icon-label" aria-pressed="false" title="切換前後對比">
+          <span class="material-symbols-outlined" aria-hidden="true">compare</span>
+          <span class="btn-label desktop-only">前後對比</span>
+        </button>
+
+        <div class="divider desktop-only" aria-hidden="true"></div>
+
+        <!-- Desktop Layout Mode Switcher: 經典版型 / 專注畫布 -->
+        <div class="segmented-control desktop-only" role="group" aria-label="工作區版型切換">
+          <button type="button" class="seg-btn active" data-layout-btn="classic" aria-pressed="true">
+            <span class="material-symbols-outlined" aria-hidden="true">view_sidebar</span>
+            <span>經典版型</span>
+          </button>
+          <button type="button" class="seg-btn" data-layout-btn="focus" aria-pressed="false">
+            <span class="material-symbols-outlined" aria-hidden="true">center_focus_strong</span>
+            <span>專注畫布</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="topbar-group topbar-right">
+        <button id="inspector-toggle-btn" type="button" class="btn btn-secondary btn-icon-only focus-only" title="顯示/隱藏工具面板" aria-expanded="true">
+          <span class="material-symbols-outlined" aria-hidden="true">tune</span>
+        </button>
+
+        <div class="theme-picker-wrap">
+          <button id="theme-btn" type="button" class="btn btn-secondary btn-compact" aria-expanded="false" aria-haspopup="menu">
+            <span class="material-symbols-outlined accent-icon" aria-hidden="true">palette</span>
+            <span class="btn-label desktop-only">介面色調</span>
+            <span class="material-symbols-outlined chevron-icon desktop-only" aria-hidden="true">expand_more</span>
+          </button>
+          <div id="theme-popover" class="theme-popover" role="menu" aria-label="選擇介面色調" hidden>
+            <div class="theme-popover-head">
+              <span>選擇介面色調</span>
+              <span class="accent-text">4 款主題</span>
+            </div>
+            <button type="button" class="theme-option active" role="menuitemradio" aria-checked="true" data-theme-value="warm-light">
+              <span class="theme-meta">
+                <span class="swatch-pair">
+                  <span class="swatch" style="background:#FFF8F5"></span>
+                  <span class="swatch" style="background:#8C4E3F"></span>
+                </span>
+                <span>暖陽奶油</span>
+              </span>
+              <span class="material-symbols-outlined check-icon" aria-hidden="true">check_circle</span>
+            </button>
+            <button type="button" class="theme-option" role="menuitemradio" aria-checked="false" data-theme-value="clean-light">
+              <span class="theme-meta">
+                <span class="swatch-pair">
+                  <span class="swatch" style="background:#FAFAFA"></span>
+                  <span class="swatch" style="background:#2563EB"></span>
+                </span>
+                <span>極簡純白</span>
+              </span>
+              <span class="material-symbols-outlined check-icon" aria-hidden="true">check_circle</span>
+            </button>
+            <button type="button" class="theme-option" role="menuitemradio" aria-checked="false" data-theme-value="soft-dark">
+              <span class="theme-meta">
+                <span class="swatch-pair">
+                  <span class="swatch" style="background:#18191E"></span>
+                  <span class="swatch" style="background:#8BA8FF"></span>
+                </span>
+                <span>柔霧暗灰</span>
+              </span>
+              <span class="material-symbols-outlined check-icon" aria-hidden="true">check_circle</span>
+            </button>
+            <button type="button" class="theme-option" role="menuitemradio" aria-checked="false" data-theme-value="warm-dark">
+              <span class="theme-meta">
+                <span class="swatch-pair">
+                  <span class="swatch" style="background:#1A1410"></span>
+                  <span class="swatch" style="background:#F9B7A7"></span>
+                </span>
+                <span>暮光暖暗</span>
+              </span>
+              <span class="material-symbols-outlined check-icon" aria-hidden="true">check_circle</span>
+            </button>
+          </div>
+        </div>
+
+        <button id="export-btn" type="button" class="btn btn-primary btn-compact">
+          <span class="material-symbols-outlined" aria-hidden="true">ios_share</span>
+          <span class="btn-label">匯出</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Workspace -->
+    <div class="workspace">
+      <!-- Tool Rail (Left in Classic, Floating Bottom Dock in Focus, Scrollable Strip on Mobile) -->
+      <nav id="tool-rail" class="tool-rail" aria-label="編輯工具">
+        <button type="button" class="tool-btn" data-tool="crop">
+          <span class="material-symbols-outlined" aria-hidden="true">crop</span>
+          <span>裁切</span>
+        </button>
+        <button type="button" class="tool-btn" data-tool="filter">
+          <span class="material-symbols-outlined" aria-hidden="true">photo_filter</span>
+          <span>濾鏡</span>
+        </button>
+        <button type="button" class="tool-btn" data-tool="adjust">
+          <span class="material-symbols-outlined" aria-hidden="true">tune</span>
+          <span>調色</span>
+        </button>
+        <button type="button" class="tool-btn active" data-tool="beauty" aria-current="page">
+          <span class="material-symbols-outlined fill-icon" aria-hidden="true">face_retouching_natural</span>
+          <span>美顏</span>
+        </button>
+        <button type="button" class="tool-btn" data-tool="overlay">
+          <span class="material-symbols-outlined" aria-hidden="true">text_fields</span>
+          <span>文字/貼紙</span>
+        </button>
+        <button type="button" class="tool-btn" data-tool="mosaic">
+          <span class="material-symbols-outlined" aria-hidden="true">blur_on</span>
+          <span>馬賽克</span>
+        </button>
+        <button type="button" class="tool-btn" data-tool="collage">
+          <span class="material-symbols-outlined" aria-hidden="true">dashboard</span>
+          <span>拼圖</span>
+        </button>
+        <button type="button" class="tool-btn" data-tool="social">
+          <span class="material-symbols-outlined" aria-hidden="true">aspect_ratio</span>
+          <span>社群配圖</span>
+        </button>
+        <button type="button" class="tool-btn" data-tool="batch">
+          <span class="material-symbols-outlined" aria-hidden="true">dynamic_feed</span>
+          <span>批次處理</span>
+        </button>
+      </nav>
+
+      <!-- Central Neutral Canvas Stage -->
+      <main id="canvas-stage" class="canvas-stage">
+        <div class="stage-meta-row">
+          <div class="stage-pill">
+            <span class="material-symbols-outlined accent-icon" aria-hidden="true">photo</span>
+            <span id="image-name">Lumina_範例人像.png</span>
+            <span id="image-dims" class="mono-text muted-text">900 × 1200</span>
+          </div>
+          <div class="stage-pill desktop-only">
+            <span class="material-symbols-outlined muted-icon" aria-hidden="true">info</span>
+            <span id="stage-hint">可直接拖曳圖片至畫布匯入</span>
+          </div>
+        </div>
+
+        <div id="canvas-viewport" class="canvas-viewport">
+          <div id="canvas-frame" class="canvas-frame">
+            <canvas id="editor-canvas" width="900" height="1200" aria-label="修圖預覽畫布"></canvas>
+            <div id="compare-badge" class="compare-badge" hidden>原圖預覽</div>
+            <div id="mode-badge" class="mode-badge">
+              <span class="dot"></span>
+              <span id="mode-badge-text">美顏即時預覽</span>
+            </div>
+            <div id="drop-overlay" class="drop-overlay" hidden>
+              <span class="material-symbols-outlined" aria-hidden="true">cloud_upload</span>
+              <p>放開滑鼠以匯入圖片</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="zoom-bar">
+          <button id="zoom-out-btn" type="button" class="zoom-btn" aria-label="縮小">
+            <span class="material-symbols-outlined" aria-hidden="true">remove</span>
+          </button>
+          <span id="zoom-label" class="mono-text">100%</span>
+          <button id="zoom-in-btn" type="button" class="zoom-btn" aria-label="放大">
+            <span class="material-symbols-outlined" aria-hidden="true">add</span>
+          </button>
+          <div class="divider-sm" aria-hidden="true"></div>
+          <button id="zoom-fit-btn" type="button" class="zoom-fit-btn">
+            <span class="material-symbols-outlined" aria-hidden="true">fit_screen</span>
+            <span>符合視窗</span>
+          </button>
+        </div>
+      </main>
+
+      <!-- Right Inspector Panel / Focus Drawer / Mobile Bottom Sheet -->
+      <aside id="inspector-panel" class="inspector-panel" aria-label="工具控制面板">
+        <button id="sheet-handle" class="sheet-handle mobile-only" type="button" aria-label="展開或收合工具面板">
+          <span class="handle-bar"></span>
+        </button>
+
+        <div class="inspector-header">
+          <div class="inspector-title-wrap">
+            <span id="inspector-icon" class="material-symbols-outlined accent-icon fill-icon" aria-hidden="true">face_retouching_natural</span>
+            <h2 id="inspector-title">美顏</h2>
+          </div>
+          <div class="inspector-header-actions">
+            <button id="tool-reset-btn" type="button" class="btn btn-tertiary btn-xs">
+              <span class="material-symbols-outlined" aria-hidden="true">restart_alt</span>
+              <span>重設</span>
+            </button>
+            <button id="panel-close-btn" type="button" class="btn btn-tertiary btn-xs focus-only" aria-label="收合面板">
+              <span class="material-symbols-outlined" aria-hidden="true">close</span>
+            </button>
+          </div>
+        </div>
+
+        <div id="inspector-body" class="inspector-body">
+          <!-- Tool panels rendered by app.js -->
+        </div>
+
+        <div class="inspector-footer">
+          <button id="footer-compare-btn" type="button" class="btn btn-secondary btn-block">
+            <span class="material-symbols-outlined" aria-hidden="true">compare</span>
+            <span>前後對比</span>
+          </button>
+          <button id="footer-reset-all-btn" type="button" class="btn btn-tertiary">
+            <span>全部重設</span>
+          </button>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <!-- Export Modal -->
+  <div id="export-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="export-modal-title" hidden>
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="export-modal-title">匯出圖片</h3>
+        <button id="export-close-btn" type="button" class="btn btn-tertiary btn-xs" aria-label="關閉">
+          <span class="material-symbols-outlined" aria-hidden="true">close</span>
+        </button>
+      </div>
+      <div class="modal-body">
+        <label class="field">
+          <span>檔案名稱</span>
+          <input id="export-filename" type="text" value="lumina-edited">
+        </label>
+        <label class="field">
+          <span>輸出格式</span>
+          <select id="export-format">
+            <option value="image/jpeg">JPEG（檔案較小，適合社群分享）</option>
+            <option value="image/png">PNG（無失真，保留透明背景）</option>
+            <option value="image/webp">WebP（網頁最佳壓縮比）</option>
+          </select>
+        </label>
+        <label id="export-quality-field" class="slider-field">
+          <div class="slider-head">
+            <span>壓縮品質</span>
+            <span id="export-quality-val" class="mono-text accent-text">92%</span>
+          </div>
+          <input id="export-quality" type="range" min="10" max="100" value="92">
+        </label>
+        <p id="export-meta" class="helper-text">輸出尺寸：900 × 1200 px</p>
+      </div>
+      <div class="modal-footer">
+        <button id="export-cancel-btn" type="button" class="btn btn-secondary">取消</button>
+        <button id="export-confirm-btn" type="button" class="btn btn-primary">
+          <span class="material-symbols-outlined" aria-hidden="true">download</span>
+          <span>立即下載</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
