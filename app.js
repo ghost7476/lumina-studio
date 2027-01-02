@@ -236,7 +236,32 @@ const FILTERS = [
   }
 ];
 
-const STICKERS = ['✨', '🤍', '🌿', '☕', '📷', '🎀', '☀️', '⭐', '🌸', '🔥'];
+const STICKER_CATEGORIES = [
+  { id: 'all', name: '全部' },
+  { id: 'daily', name: '日常氛圍' },
+  { id: 'cute', name: '可愛打卡' }
+];
+
+const IMAGE_STICKERS = [
+  { id: 'sparkles', name: '閃耀星光', category: 'daily', src: './assets/stickers/sparkles.png' },
+  { id: 'heart', name: '緞帶愛心', category: 'daily', src: './assets/stickers/heart.png' },
+  { id: 'latte', name: '冰拿鐵', category: 'daily', src: './assets/stickers/latte.png' },
+  { id: 'camera', name: '復古相機', category: 'daily', src: './assets/stickers/camera.png' },
+  { id: 'bow', name: '粉嫩蝴蝶結', category: 'daily', src: './assets/stickers/bow.png' },
+  { id: 'bouquet', name: '小花束', category: 'daily', src: './assets/stickers/bouquet.png' },
+  { id: 'sun-cloud', name: '暖陽雲朵', category: 'daily', src: './assets/stickers/sun-cloud.png' },
+  { id: 'polaroid', name: '拍立得', category: 'daily', src: './assets/stickers/polaroid.png' },
+  { id: 'sakura', name: '櫻花', category: 'daily', src: './assets/stickers/sakura.png' },
+  { id: 'good-day', name: 'GOOD DAY', category: 'cute', src: './assets/stickers/good-day.png' },
+  { id: 'daily-stamp', name: 'DAILY 郵票', category: 'cute', src: './assets/stickers/daily-stamp.png' },
+  { id: 'cat', name: '小奶油貓', category: 'cute', src: './assets/stickers/cat.png' },
+  { id: 'bear', name: '泰迪小熊', category: 'cute', src: './assets/stickers/bear.png' },
+  { id: 'rainbow', name: '星光彩虹', category: 'cute', src: './assets/stickers/rainbow.png' },
+  { id: 'crown', name: '珍珠小皇冠', category: 'cute', src: './assets/stickers/crown.png' },
+  { id: 'sunglasses', name: '復古墨鏡', category: 'cute', src: './assets/stickers/sunglasses.png' },
+  { id: 'cake', name: '草莓蛋糕', category: 'cute', src: './assets/stickers/cake.png' },
+  { id: 'love-bubble', name: '愛心對話框', category: 'cute', src: './assets/stickers/love-bubble.png' }
+];
 
 const LIP_COLORS = [
   { id: 'adaptive', hex: null, name: '原生提亮（依本圖唇色）' },
@@ -387,6 +412,9 @@ const state = {
   selectedColor: '#FFFFFF',
   overlayDraftText: '暖陽日常',
   overlayDraftSize: 56,
+  stickerTab: 'all',
+  stickerDraftSize: 150,
+  stickerImgCache: {},
   collageImages: [],
   collageLayout: '2h',
   collageGap: 16,
@@ -1138,6 +1166,21 @@ function compositeCompareSplit() {
   }
 }
 
+function getStickerImage(src) {
+  if (!src) return null;
+  let img = state.stickerImgCache[src];
+  if (!img) {
+    img = new Image();
+    img.decoding = 'async';
+    img.onload = () => {
+      renderCanvas();
+    };
+    img.src = src;
+    state.stickerImgCache[src] = img;
+  }
+  return img;
+}
+
 function renderCanvas() {
   const canvas = dom['editor-canvas'];
   const ctx = canvas.getContext('2d');
@@ -1379,15 +1422,28 @@ function renderCanvas() {
     const ox = item.x * outW;
     const oy = item.y * outH;
     ctx.save();
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
     if (item.type === 'text') {
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
       ctx.font = `700 ${item.size}px "Instrument Sans", "Noto Sans TC", sans-serif`;
       ctx.shadowColor = 'rgba(0,0,0,0.28)';
       ctx.shadowBlur = 10;
       ctx.fillStyle = item.color;
       ctx.fillText(item.text, ox, oy);
+    } else if (item.type === 'image-sticker') {
+      const img = getStickerImage(item.src);
+      if (img && img.complete && img.naturalWidth > 0) {
+        const aspect = img.naturalWidth / img.naturalHeight;
+        const drawW = aspect >= 1 ? item.size : item.size * aspect;
+        const drawH = aspect >= 1 ? item.size / aspect : item.size;
+        ctx.shadowColor = 'rgba(28,20,16,0.18)';
+        ctx.shadowBlur = 10;
+        ctx.shadowOffsetY = 3;
+        ctx.drawImage(img, ox - drawW / 2, oy - drawH / 2, drawW, drawH);
+      }
     } else {
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
       ctx.font = `${item.size}px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif`;
       ctx.fillText(item.text, ox, oy);
     }
@@ -1783,8 +1839,26 @@ function renderInspector() {
       </div>
       <div class="control-group">
         <span class="section-label">常用貼紙</span>
+        <div class="filter-cat-bar" role="tablist" aria-label="貼紙分類">
+          ${STICKER_CATEGORIES.map((cat) => `
+            <button type="button" role="tab" aria-selected="${state.stickerTab === cat.id}" class="filter-cat-pill ${state.stickerTab === cat.id ? 'active' : ''}" data-sticker-tab="${cat.id}">${cat.name}</button>
+          `).join('')}
+        </div>
+        <label class="slider-field">
+          <div class="slider-head">
+            <span>貼紙大小</span>
+            <span class="mono-text accent-text" id="sticker-size-val">${state.stickerDraftSize}px</span>
+          </div>
+          <input id="sticker-size-input" type="range" min="60" max="320" value="${state.stickerDraftSize}">
+        </label>
         <div class="sticker-grid">
-          ${STICKERS.map((s) => `<button type="button" class="sticker-btn" data-sticker="${s}">${s}</button>`).join('')}
+          ${IMAGE_STICKERS
+            .filter((s) => state.stickerTab === 'all' || s.category === state.stickerTab)
+            .map((s) => `
+              <button type="button" class="sticker-btn" data-sticker-id="${s.id}" title="${s.name}" aria-label="加入貼紙 ${s.name}">
+                <img src="${s.src}" alt="${s.name}" loading="lazy">
+              </button>
+            `).join('')}
         </div>
       </div>
       <div class="control-group">
@@ -1793,7 +1867,11 @@ function renderInspector() {
         <div class="overlay-list">
           ${p.overlay.items.map((it) => `
             <div class="list-item">
-              <span class="list-item-text">${it.text}</span>
+              <span class="list-item-text">
+                ${it.type === 'image-sticker'
+                  ? `<img class="list-item-thumb" src="${it.src}" alt=""><span>${it.name}</span>`
+                  : it.text}
+              </span>
               <button type="button" class="btn btn-tertiary btn-xs" data-remove-overlay="${it.id}">刪除</button>
             </div>
           `).join('')}
@@ -2228,14 +2306,30 @@ function bindInspectorEvents() {
       renderCanvas();
     });
   }
-  body.querySelectorAll('[data-sticker]').forEach((btn) => {
+  body.querySelectorAll('[data-sticker-tab]').forEach((tab) => {
+    tab.addEventListener('click', () => {
+      state.stickerTab = tab.dataset.stickerTab;
+      renderInspector();
+    });
+  });
+  const stickerSizeIn = body.querySelector('#sticker-size-input');
+  if (stickerSizeIn) {
+    stickerSizeIn.addEventListener('input', () => {
+      state.stickerDraftSize = Number(stickerSizeIn.value);
+      body.querySelector('#sticker-size-val').textContent = `${state.stickerDraftSize}px`;
+    });
+  }
+  body.querySelectorAll('[data-sticker-id]').forEach((btn) => {
     btn.addEventListener('click', () => {
+      const sticker = IMAGE_STICKERS.find((s) => s.id === btn.dataset.stickerId);
+      if (!sticker) return;
+      getStickerImage(sticker.src);
       state.params.overlay.items.push({
         id: `ov-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
-        type: 'sticker',
-        text: btn.dataset.sticker,
-        size: 86,
-        color: '#FFFFFF',
+        type: 'image-sticker',
+        src: sticker.src,
+        name: sticker.name,
+        size: state.stickerDraftSize,
         x: 0.5,
         y: 0.25
       });

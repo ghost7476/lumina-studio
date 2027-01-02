@@ -1132,20 +1132,44 @@ input[type="range"] {
 
 .sticker-grid {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 6px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  max-height: 280px;
+  overflow-y: auto;
+  padding-right: 2px;
 }
 
 .sticker-btn {
-  font-size: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   padding: 6px;
-  border-radius: 8px;
+  border-radius: 10px;
   border: 1px solid var(--outline-variant);
   background: var(--surface-lowest);
+  transition: transform 110ms ease-out, background-color 110ms ease-out, border-color 110ms ease-out;
+}
+
+.sticker-btn img {
+  width: 56px;
+  height: 56px;
+  object-fit: contain;
+  pointer-events: none;
+  display: block;
 }
 
 .sticker-btn:hover {
   background: var(--surface-high);
+  border-color: var(--primary);
+  transform: translateY(-1px);
+}
+
+.list-item-thumb {
+  width: 22px;
+  height: 22px;
+  object-fit: contain;
+  flex-shrink: 0;
+  display: block;
 }
 
 .field {
@@ -1346,6 +1370,10 @@ input[type="range"] {
 }
 
 .list-item-text {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
