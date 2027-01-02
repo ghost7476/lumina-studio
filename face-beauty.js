@@ -1,8 +1,10 @@
 /* ============================================================
    Lumina Studio — MediaPipe Face Landmarker & WebGL Beauty Engine
-   468+ facial landmarks, feathered skin-mask smoothing/whitening,
+   468+ facial landmarks, WebGL Frequency Separation skin smoothing,
    and GPU-accelerated local warp (瘦臉 / 拉皮緊緻 / 大眼)
    ============================================================ */
+
+import { applyFrequencySeparationSkinWebGL } from './webgl-engine.js';
 
 const VISION_BUNDLE_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs';
 const WASM_BASE_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm';
@@ -275,6 +277,7 @@ export function applySkinMaskBeauty(ctx, sourceCanvas, faces, beauty, filterStr,
   if (!faces || faces.length === 0) return;
   const {
     smooth = 0,
+    texturePreserve = 60,
     whiten = 0,
     autoBlemish = false,
     darkCircles = 0,
@@ -300,28 +303,44 @@ export function applySkinMaskBeauty(ctx, sourceCanvas, faces, beauty, filterStr,
 
   const skinMask = buildSkinMaskCanvas(faces, w, h);
 
-  // 1. 磨皮 — Feathered skin-masked bilateral-like soft blur
+  // 1. 磨皮 — Commercial-grade WebGL Bilateral Filter + Frequency Separation (with 2D fallback)
   if (smooth > 0) {
-    const blurPx = 1.6 + (smooth / 100) * 6.5;
-    const layer = document.createElement('canvas');
-    layer.width = w;
-    layer.height = h;
-    const lctx = layer.getContext('2d');
+    let appliedWebGL = false;
+    const region = document.createElement('canvas');
+    region.width = w;
+    region.height = h;
+    region.getContext('2d').drawImage(ctx.canvas, dx, dy, drawRect.w, drawRect.h, 0, 0, w, h);
 
-    lctx.save();
-    lctx.filter = `${filterStr ? `${filterStr} ` : ''}blur(${blurPx.toFixed(1)}px)`;
-    lctx.drawImage(sourceCanvas, 0, 0, w, h);
-    lctx.restore();
+    const glSkin = applyFrequencySeparationSkinWebGL(region, skinMask, smooth / 100, texturePreserve);
+    if (glSkin) {
+      ctx.save();
+      ctx.drawImage(glSkin, dx, dy, drawRect.w, drawRect.h);
+      ctx.restore();
+      appliedWebGL = true;
+    }
 
-    lctx.save();
-    lctx.globalCompositeOperation = 'destination-in';
-    lctx.drawImage(skinMask, 0, 0);
-    lctx.restore();
+    if (!appliedWebGL) {
+      const blurPx = 1.6 + (smooth / 100) * 6.5;
+      const layer = document.createElement('canvas');
+      layer.width = w;
+      layer.height = h;
+      const lctx = layer.getContext('2d');
 
-    ctx.save();
-    ctx.globalAlpha = Math.min(0.82, smooth / 100 * 0.78);
-    ctx.drawImage(layer, dx, dy, drawRect.w, drawRect.h);
-    ctx.restore();
+      lctx.save();
+      lctx.filter = `${filterStr ? `${filterStr} ` : ''}blur(${blurPx.toFixed(1)}px)`;
+      lctx.drawImage(sourceCanvas, 0, 0, w, h);
+      lctx.restore();
+
+      lctx.save();
+      lctx.globalCompositeOperation = 'destination-in';
+      lctx.drawImage(skinMask, 0, 0);
+      lctx.restore();
+
+      ctx.save();
+      ctx.globalAlpha = Math.min(0.82, smooth / 100 * 0.78);
+      ctx.drawImage(layer, dx, dy, drawRect.w, drawRect.h);
+      ctx.restore();
+    }
   }
 
   // 2. 自動去斑 — Two-scale Difference-of-Gaussians small-spot detector (preserves facial shadows)

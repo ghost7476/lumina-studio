@@ -16,7 +16,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Alata&family=Instrument+Sans:wght@400;500;600;700&family=Noto+Sans+TC:wght@400;500;600;700&family=Red+Hat+Mono:wght@500&display=swap" rel="stylesheet">
   <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200&display=block" rel="stylesheet">
-  <link rel="stylesheet" href="./styles.css?v=15">
+  <link rel="stylesheet" href="./styles.css?v=16">
 </head>
 <body>
   <div class="app-shell">
@@ -70,6 +70,10 @@
         <button id="redo-btn" type="button" class="btn btn-secondary btn-icon-label" title="重做 (Ctrl+Y)" disabled>
           <span class="material-symbols-outlined" aria-hidden="true">redo</span>
           <span class="btn-label desktop-xl-only">重做</span>
+        </button>
+        <button id="auto-enhance-btn" type="button" class="btn btn-secondary btn-icon-label" title="智慧分析直方圖與白平衡，一鍵自動修圖">
+          <span class="material-symbols-outlined accent-icon" aria-hidden="true">auto_fix_high</span>
+          <span class="btn-label desktop-only">智慧修圖</span>
         </button>
         <button id="compare-btn" type="button" class="btn btn-secondary btn-icon-label" aria-pressed="false" title="切換前後對比">
           <span class="material-symbols-outlined" aria-hidden="true">compare</span>
@@ -213,6 +217,16 @@
           </div>
         </div>
 
+        <div id="smart-banner" class="smart-banner" hidden>
+          <button id="smart-banner-apply" type="button" class="smart-banner-btn">
+            <span class="material-symbols-outlined" aria-hidden="true">auto_fix_high</span>
+            <span id="smart-banner-text">偵測到光影可優化 · 一鍵智慧修圖</span>
+          </button>
+          <button id="smart-banner-close" type="button" class="smart-banner-close" aria-label="關閉建議">
+            <span class="material-symbols-outlined" aria-hidden="true">close</span>
+          </button>
+        </div>
+
         <div id="canvas-viewport" class="canvas-viewport">
           <div id="canvas-frame" class="canvas-frame">
             <canvas id="editor-canvas" width="900" height="1200" aria-label="修圖預覽畫布"></canvas>
@@ -339,6 +353,6 @@
   <!-- Toast Notification -->
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-  <script type="module" src="./app.js?v=15"></script>
+  <script type="module" src="./app.js?v=16"></script>
 </body>
 </html>

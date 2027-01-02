@@ -11,6 +11,35 @@ import {
   applyFaceWarpWebGL,
   drawFaceLandmarksOverlay
 } from './face-beauty.js';
+import {
+  renderColorPipelineWebGL,
+  parseCubeLut,
+  createProceduralLut3D
+} from './webgl-engine.js';
+import {
+  analyzePhotoStats,
+  computeAutoEnhance,
+  drawHistogramCanvas,
+  applySeamlessSpotHealing
+} from './smart-engine.js';
+
+const HSL_CHANNELS = [
+  { name: '紅', hex: '#E04F5F' },
+  { name: '橘（膚色）', hex: '#F08C4B' },
+  { name: '黃', hex: '#E6C245' },
+  { name: '綠', hex: '#54A867' },
+  { name: '青', hex: '#3BAAB5' },
+  { name: '藍', hex: '#4B7FE0' },
+  { name: '紫', hex: '#8C64D9' },
+  { name: '洋紅', hex: '#D95AA0' }
+];
+
+const BUILTIN_LUTS = [
+  { id: 'lut-kodak-2383', name: '電影柯達 2383' },
+  { id: 'lut-fuji-eterna', name: '富士 Eterna 底片' }
+];
+
+const createDefaultHsl = () => Array.from({ length: 8 }, () => ({ h: 0, s: 0, l: 0 }));
 
 const TOOL_META = {
   crop: { label: '裁切', icon: 'crop', badge: '裁切與旋轉' },
@@ -270,6 +299,7 @@ const SOCIAL_PRESETS = [
 const DEFAULT_PARAMS = () => ({
   beauty: {
     smooth: 25,
+    texturePreserve: 60,
     whiten: 15,
     faceLight: 0,
     antiShine: 0,
@@ -292,15 +322,23 @@ const DEFAULT_PARAMS = () => ({
   },
   filter: {
     id: 'none',
-    intensity: 80
+    intensity: 80,
+    lutId: 'none'
   },
   adjust: {
+    exposure: 0,
     brightness: 0,
     contrast: 0,
+    highlights: 0,
+    shadows: 0,
+    dehaze: 0,
+    clarity: 0,
+    vibrance: 0,
     saturation: 0,
     warmth: 0,
-    exposure: 0,
-    vignette: 0
+    tint: 0,
+    vignette: 0,
+    hsl: createDefaultHsl()
   },
   crop: {
     ratio: 'free',
@@ -377,7 +415,14 @@ const state = {
   spotStrength: 78,
   spotMode: 'auto', // 'auto' | 'color'
   suggestedSkinColors: ['#E8C2A8', '#DCAD90', '#CFA082'],
-  spotColor: '#DCAD90'
+  spotColor: '#DCAD90',
+  adjustTab: 'basic',
+  activeHslIndex: 1,
+  photoStats: null,
+  smartBannerDismissed: false,
+  customLut: null,
+  proceduralLuts: {},
+  userImportedCount: 0
 };
 
 // DOM references
@@ -387,9 +432,10 @@ function cacheDom() {
   const ids = [
     'brand-menu-btn', 'brand-popover', 'mobile-pwa-btn', 'mobile-pwa-text',
     'image-file-input', 'pwa-status-btn', 'pwa-status-text',
-    'undo-btn', 'redo-btn', 'compare-btn', 'inspector-toggle-btn',
+    'undo-btn', 'redo-btn', 'auto-enhance-btn', 'compare-btn', 'inspector-toggle-btn',
     'theme-btn', 'theme-popover', 'export-btn',
     'tool-rail', 'canvas-stage', 'canvas-viewport', 'canvas-frame',
+    'smart-banner', 'smart-banner-apply', 'smart-banner-text', 'smart-banner-close',
     'editor-canvas', 'compare-badge', 'compare-divider', 'compare-handle', 'mode-badge', 'mode-badge-text', 'drop-overlay',
     'image-name', 'image-dims', 'stage-hint',
     'zoom-out-btn', 'zoom-in-btn', 'zoom-fit-btn', 'zoom-label',
@@ -711,6 +757,7 @@ function loadImageFile(file) {
 
       state.sourceCanvas = c;
       state.sourceVersion += 1;
+      state.userImportedCount += 1;
       state.detectedFaces = [];
       state.personMaskCanvas = null;
       state.faceProfile = null;
@@ -718,6 +765,7 @@ function loadImageFile(file) {
       state.faceCacheKey = '';
       state.faceStatus = 'idle';
       state.showLandmarks = false;
+      state.smartBannerDismissed = false;
       state.imageName = file.name;
       state.params = DEFAULT_PARAMS();
       state.history = [];
@@ -725,6 +773,7 @@ function loadImageFile(file) {
       state.zoom = 1;
       state.panX = 0;
       state.panY = 0;
+      updateSmartDiagnosis(c);
       pushHistory();
       renderInspector();
       renderCanvas();
@@ -762,10 +811,54 @@ function updateStageHint() {
   }
 }
 
-function hexToRgb(hex) {
-  const m = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex || '');
-  if (!m) return [220, 173, 144];
-  return [parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16)];
+function updateSmartDiagnosis(canvas) {
+  const stats = analyzePhotoStats(canvas);
+  state.photoStats = stats;
+  if (!dom['smart-banner']) return;
+  if (stats && stats.diagnosis && !state.smartBannerDismissed) {
+    dom['smart-banner-text'].textContent = stats.diagnosis.suggestionLabel;
+    dom['smart-banner'].hidden = false;
+  } else {
+    dom['smart-banner'].hidden = true;
+  }
+}
+
+function getActiveLutObject() {
+  const lutId = state.params.filter.lutId;
+  if (!lutId || lutId === 'none') return null;
+  if (lutId === 'custom') return state.customLut;
+  if (!state.proceduralLuts[lutId]) {
+    state.proceduralLuts[lutId] = createProceduralLut3D(lutId);
+  }
+  return state.proceduralLuts[lutId];
+}
+
+function applySmartAutoEnhance() {
+  if (!state.sourceCanvas) return;
+  const stats = state.photoStats || analyzePhotoStats(state.sourceCanvas);
+  const { adjustPatch, reasons } = computeAutoEnhance(stats, state.detectedFaces.length > 0);
+  Object.assign(state.params.adjust, adjustPatch);
+  if (dom['smart-banner']) dom['smart-banner'].hidden = true;
+  state.smartBannerDismissed = true;
+  pushHistory();
+  if (state.activeTool === 'adjust') renderInspector();
+  renderCanvas();
+  showToast(`已智慧修圖：${reasons.join('、')}`);
+}
+
+function switchActiveTool(toolId) {
+  state.activeTool = toolId;
+  dom['tool-rail'].querySelectorAll('.tool-btn').forEach((b) => {
+    const active = b.dataset.tool === toolId;
+    b.classList.toggle('active', active);
+    if (active) b.setAttribute('aria-current', 'page');
+    else b.removeAttribute('aria-current');
+    b.querySelector('.material-symbols-outlined').classList.toggle('fill-icon', active);
+  });
+  dom['inspector-panel'].classList.remove('collapsed', 'sheet-collapsed');
+  dom['inspector-toggle-btn'].setAttribute('aria-expanded', 'true');
+  renderInspector();
+  renderCanvas();
 }
 
 async function runFaceDetection(workCanvas, cacheKey) {
@@ -791,6 +884,12 @@ async function runFaceDetection(workCanvas, cacheKey) {
     state.faceStatus = faces.length > 0 ? 'ready' : 'none';
     if (faces.length === 0) {
       state.showLandmarks = false;
+      // Smart auto-route: non-portrait imported photos switch gently to 調色
+      if (state.userImportedCount > 0 && state.activeTool === 'beauty') {
+        switchActiveTool('adjust');
+        showToast('未偵測到人臉，已自動切換至「調色」工具');
+        return;
+      }
     } else {
       const profiles = analyzeFaceProfiles(snap, faces);
       state.faceProfiles = profiles;
@@ -1137,20 +1236,33 @@ function renderCanvas() {
   const hasFaces = state.detectedFaces.length > 0;
   const drawRect = { x: drawX, y: drawY, w: drawW, h: drawH };
 
-  // Filter + Adjust (+ global whitening only when no skin mask is available)
-  const filterStr = buildFilterString(hasFaces);
-  const filterStrength = state.params.filter.id === 'none' ? 1 : state.params.filter.intensity / 100;
+  // Unified WebGL tonal pipeline (WB, Exposure, Highlights/Shadows, Dehaze, Clarity, Vibrance, HSL, 3D LUT, Vignette)
+  const activeLut = getActiveLutObject();
+  const filterStrength = (state.params.filter.id === 'none' && !activeLut) ? 1 : state.params.filter.intensity / 100;
+  const glGraded = renderColorPipelineWebGL(work, {
+    adjust: state.params.adjust,
+    lut: activeLut,
+    lutStrength: filterStrength
+  });
+  const gradedSource = glGraded || work;
 
-  // Draw base un-filtered image first (for blending filter intensity)
+  // CSS preset filter string (used only for 2D filter presets; adjust already handled in WebGL when glGraded succeeds)
+  const activeFilterPreset = FILTERS.find((f) => f.id === state.params.filter.id);
+  const filterStr = glGraded
+    ? (activeFilterPreset && activeFilterPreset.css ? activeFilterPreset.css : '')
+    : buildFilterString(hasFaces);
+
+  // Draw graded image & optional 2D preset filter blend
   ctx.save();
-  ctx.drawImage(work, drawX, drawY, drawW, drawH);
-  ctx.globalAlpha = Math.max(0, Math.min(1, filterStrength));
-  ctx.filter = filterStr;
-  ctx.drawImage(work, drawX, drawY, drawW, drawH);
+  ctx.drawImage(gradedSource, drawX, drawY, drawW, drawH);
+  if (filterStr && (!glGraded || (activeFilterPreset && activeFilterPreset.id !== 'none'))) {
+    ctx.globalAlpha = Math.max(0, Math.min(1, filterStrength));
+    ctx.filter = filterStr;
+    ctx.drawImage(gradedSource, drawX, drawY, drawW, drawH);
+  }
   ctx.restore();
 
   // Apply preset split-tone / matte / vignette color-grading overlay
-  const activeFilterPreset = FILTERS.find((f) => f.id === state.params.filter.id);
   if (activeFilterPreset && activeFilterPreset.id !== 'none') {
     applyFilterGradeOverlay(ctx, activeFilterPreset, filterStrength, drawRect);
   }
@@ -1160,8 +1272,8 @@ function renderCanvas() {
     const resolvedLipColor = b.lipColor === 'adaptive'
       ? (state.faceProfile?.adaptiveLipHex || '#C97B7E')
       : b.lipColor;
-    // Precision MediaPipe skin-mask beauty (avoids eyes, eyebrows, lips; per-face adaptive lip tint)
-    applySkinMaskBeauty(ctx, work, state.detectedFaces, { ...b, resolvedLipColor, faceProfiles: state.faceProfiles }, filterStr, drawRect);
+    // Precision MediaPipe skin-mask beauty with WebGL Frequency Separation smoothing
+    applySkinMaskBeauty(ctx, gradedSource, state.detectedFaces, { ...b, resolvedLipColor, faceProfiles: state.faceProfiles }, filterStr, drawRect);
     // GPU-accelerated WebGL local face warp (瘦臉 / 拉皮緊緻 / 大眼) with optional background protection
     applyFaceWarpWebGL(canvas, state.detectedFaces, b, drawRect, state.personMaskCanvas, b.protectBg);
   } else {
@@ -1206,53 +1318,10 @@ function renderCanvas() {
     }
   }
 
-  // Manual spot healing (12-point ring median sampling or suggested skin tone concealer)
+  // Manual spot healing — frequency-aware seamless texture cloning
   if (state.params.spots.length > 0) {
     state.params.spots.forEach((spot) => {
-      const px = Math.max(0, Math.min(outW - 1, Math.round(spot.x * outW)));
-      const py = Math.max(0, Math.min(outH - 1, Math.round(spot.y * outH)));
-      const rNorm = spot.rNorm || spot.r || 0.018;
-      const radius = Math.max(5, rNorm * Math.min(outW, outH));
-      const str = (spot.strength != null ? spot.strength : 78) / 100;
-
-      let cr = 220;
-      let cg = 173;
-      let cb = 144;
-      let maxAlpha = str * 0.72;
-
-      if (spot.mode === 'color' && spot.color) {
-        [cr, cg, cb] = hexToRgb(spot.color);
-      } else {
-        // Smart 12-point ring median sampling (ignores hairs/glasses/nearby blemishes)
-        const ringR = Math.max(radius * 1.45, 8);
-        const samples = [];
-        try {
-          for (let k = 0; k < 12; k += 1) {
-            const ang = (k / 12) * Math.PI * 2;
-            const sx = Math.max(0, Math.min(outW - 1, Math.round(px + Math.cos(ang) * ringR)));
-            const sy = Math.max(0, Math.min(outH - 1, Math.round(py + Math.sin(ang) * ringR)));
-            const d = ctx.getImageData(sx, sy, 1, 1).data;
-            samples.push({ r: d[0], g: d[1], b: d[2], lum: d[0] * 0.299 + d[1] * 0.587 + d[2] * 0.114 });
-          }
-          samples.sort((a, b) => a.lum - b.lum);
-          const mid = samples.slice(3, 9);
-          cr = Math.round(mid.reduce((acc, p) => acc + p.r, 0) / mid.length);
-          cg = Math.round(mid.reduce((acc, p) => acc + p.g, 0) / mid.length);
-          cb = Math.round(mid.reduce((acc, p) => acc + p.b, 0) / mid.length);
-          maxAlpha = str * 0.85;
-        } catch {
-          return;
-        }
-      }
-
-      const g = ctx.createRadialGradient(px, py, radius * 0.08, px, py, radius);
-      g.addColorStop(0, `rgba(${cr},${cg},${cb},${maxAlpha.toFixed(3)})`);
-      g.addColorStop(0.55, `rgba(${cr},${cg},${cb},${(maxAlpha * 0.58).toFixed(3)})`);
-      g.addColorStop(1, `rgba(${cr},${cg},${cb},0)`);
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.arc(px, py, radius, 0, Math.PI * 2);
-      ctx.fill();
+      applySeamlessSpotHealing(ctx, spot, outW, outH);
     });
   }
 
@@ -1289,8 +1358,8 @@ function renderCanvas() {
     });
   }
 
-  // Vignette effect
-  if (state.params.adjust.vignette > 0) {
+  // Vignette fallback (when WebGL color pipeline is unavailable)
+  if (!glGraded && state.params.adjust.vignette > 0) {
     const strength = state.params.adjust.vignette / 100;
     const vg = ctx.createRadialGradient(
       outW / 2, outH / 2, Math.min(outW, outH) * 0.28,
@@ -1346,6 +1415,12 @@ function renderCanvas() {
   // Apply viewport pan & zoom transform
   applyViewportTransform();
   updateCanvasMeta();
+
+  // Refresh live histogram canvas when 調色 panel is open
+  if (state.activeTool === 'adjust' && !state.exporting) {
+    const histEl = document.getElementById('live-histogram');
+    if (histEl) drawHistogramCanvas(histEl, canvas);
+  }
 }
 
 function updateCanvasMeta() {
@@ -1452,7 +1527,8 @@ function renderInspector() {
       ${isSkinTab ? `
         <div class="control-group">
           ${sliderHtml({ key: 'beauty.faceLight', label: '人臉補光', value: p.beauty.faceLight })}
-          ${sliderHtml({ key: 'beauty.smooth', label: '磨皮', value: p.beauty.smooth })}
+          ${sliderHtml({ key: 'beauty.smooth', label: '磨皮（保邊高低頻）', value: p.beauty.smooth })}
+          ${sliderHtml({ key: 'beauty.texturePreserve', label: '保留肌膚質感', value: p.beauty.texturePreserve, unit: '%' })}
           ${sliderHtml({ key: 'beauty.whiten', label: '美白', value: p.beauty.whiten })}
           ${sliderHtml({ key: 'beauty.antiShine', label: '去油光', value: p.beauty.antiShine })}
           ${sliderHtml({ key: 'beauty.darkCircles', label: '去黑眼圈／眼袋', value: p.beauty.darkCircles })}
@@ -1480,7 +1556,7 @@ function renderInspector() {
                 <input id="spot-strength-input" type="range" min="20" max="100" value="${state.spotStrength}">
               </label>
               <div class="filter-cat-bar" role="group" aria-label="去斑取色方式">
-                <button type="button" class="filter-cat-pill ${state.spotMode === 'auto' ? 'active' : ''}" data-spot-mode="auto">智慧環形取樣</button>
+                <button type="button" class="filter-cat-pill ${state.spotMode === 'auto' ? 'active' : ''}" data-spot-mode="auto">無縫紋理修補</button>
                 <button type="button" class="filter-cat-pill ${state.spotMode === 'color' ? 'active' : ''}" data-spot-mode="color">建議膚色遮瑕</button>
               </div>
               <div class="color-row" aria-label="建議膚色">
@@ -1536,7 +1612,24 @@ function renderInspector() {
       : FILTERS.filter((f) => f.id === 'none' || f.category === state.filterCategory);
     body.innerHTML = `
       <div class="control-group">
-        ${sliderHtml({ key: 'filter.intensity', label: '濾鏡強度', value: p.filter.intensity, unit: '%' })}
+        ${sliderHtml({ key: 'filter.intensity', label: '濾鏡 / LUT 強度', value: p.filter.intensity, unit: '%' })}
+      </div>
+      <div class="control-group lut-section">
+        <span class="section-label">3D LUT (.cube) 專業調色</span>
+        <div class="lut-chip-row">
+          ${BUILTIN_LUTS.map((l) => `
+            <button type="button" class="chip-btn ${p.filter.lutId === l.id ? 'active' : ''}" data-lut-id="${l.id}">
+              <span class="material-symbols-outlined" aria-hidden="true">movie_filter</span>
+              <span>${l.name}</span>
+            </button>
+          `).join('')}
+        </div>
+        <label class="btn btn-secondary btn-block" for="lut-file-input">
+          <span class="material-symbols-outlined" aria-hidden="true">upload_file</span>
+          <span>${state.customLut ? `已載入：${state.customLut.title}` : '匯入 .cube 3D LUT 檔'}</span>
+        </label>
+        <input id="lut-file-input" type="file" accept=".cube,.txt" hidden>
+        ${p.filter.lutId !== 'none' ? `<button type="button" class="btn btn-tertiary btn-xs" id="clear-lut-btn">停用 3D LUT</button>` : ''}
       </div>
       <div class="control-group">
         <div class="filter-cat-bar" role="tablist" aria-label="濾鏡分類">
@@ -1557,15 +1650,79 @@ function renderInspector() {
       </div>
     `;
   } else if (state.activeTool === 'adjust') {
+    const isBasic = state.adjustTab !== 'hsl';
+    const hi = state.activeHslIndex;
+    const ch = p.adjust.hsl[hi] || { h: 0, s: 0, l: 0 };
+    const chMeta = HSL_CHANNELS[hi];
     body.innerHTML = `
       <div class="control-group">
-        ${sliderHtml({ key: 'adjust.brightness', label: '亮度', min: -50, max: 50, value: p.adjust.brightness })}
-        ${sliderHtml({ key: 'adjust.contrast', label: '對比', min: -50, max: 50, value: p.adjust.contrast })}
-        ${sliderHtml({ key: 'adjust.saturation', label: '飽和度', min: -50, max: 50, value: p.adjust.saturation })}
-        ${sliderHtml({ key: 'adjust.warmth', label: '色溫', min: -50, max: 50, value: p.adjust.warmth })}
-        ${sliderHtml({ key: 'adjust.exposure', label: '曝光', min: -50, max: 50, value: p.adjust.exposure })}
-        ${sliderHtml({ key: 'adjust.vignette', label: '暗角', min: 0, max: 100, value: p.adjust.vignette })}
+        <button type="button" class="btn btn-primary btn-block" id="panel-auto-enhance-btn">
+          <span class="material-symbols-outlined" aria-hidden="true">auto_fix_high</span>
+          <span>一鍵智慧自動修圖</span>
+        </button>
+        <div class="histogram-box">
+          <div class="slider-head">
+            <span class="section-label">即時亮度直方圖</span>
+            <span class="helper-text">${state.photoStats ? state.photoStats.diagnosis.summary : ''}</span>
+          </div>
+          <canvas id="live-histogram" class="histogram-canvas" width="260" height="54"></canvas>
+        </div>
+        <div class="filter-cat-bar" role="tablist" aria-label="調色分頁">
+          <button type="button" role="tab" aria-selected="${isBasic}" class="filter-cat-pill ${isBasic ? 'active' : ''}" data-adjust-tab="basic">基礎光影</button>
+          <button type="button" role="tab" aria-selected="${!isBasic}" class="filter-cat-pill ${!isBasic ? 'active' : ''}" data-adjust-tab="hsl">HSL 8色分色</button>
+        </div>
       </div>
+      ${isBasic ? `
+        <div class="control-group">
+          ${sliderHtml({ key: 'adjust.exposure', label: '曝光', min: -50, max: 50, value: p.adjust.exposure })}
+          ${sliderHtml({ key: 'adjust.highlights', label: '高光救回', min: -50, max: 50, value: p.adjust.highlights })}
+          ${sliderHtml({ key: 'adjust.shadows', label: '陰影提亮', min: -50, max: 50, value: p.adjust.shadows })}
+          ${sliderHtml({ key: 'adjust.contrast', label: '對比', min: -50, max: 50, value: p.adjust.contrast })}
+          ${sliderHtml({ key: 'adjust.brightness', label: '亮度', min: -50, max: 50, value: p.adjust.brightness })}
+          ${sliderHtml({ key: 'adjust.dehaze', label: '去霧通透', min: -30, max: 80, value: p.adjust.dehaze })}
+          ${sliderHtml({ key: 'adjust.clarity', label: '清晰度', min: -50, max: 80, value: p.adjust.clarity })}
+        </div>
+        <div class="control-group">
+          <span class="section-label">色彩與氛圍</span>
+          ${sliderHtml({ key: 'adjust.warmth', label: '色溫', min: -50, max: 50, value: p.adjust.warmth })}
+          ${sliderHtml({ key: 'adjust.tint', label: '色調（綠／洋紅）', min: -50, max: 50, value: p.adjust.tint })}
+          ${sliderHtml({ key: 'adjust.vibrance', label: '自然鮮豔（護膚）', min: -50, max: 50, value: p.adjust.vibrance })}
+          ${sliderHtml({ key: 'adjust.saturation', label: '飽和度', min: -50, max: 50, value: p.adjust.saturation })}
+          ${sliderHtml({ key: 'adjust.vignette', label: '暗角', min: 0, max: 100, value: p.adjust.vignette })}
+        </div>
+      ` : `
+        <div class="control-group">
+          <span class="section-label">選擇色相頻道：${chMeta.name}</span>
+          <div class="hsl-color-bar" role="group" aria-label="HSL 8色頻道">
+            ${HSL_CHANNELS.map((c, idx) => `
+              <button type="button" class="hsl-dot ${idx === hi ? 'active' : ''}" data-hsl-idx="${idx}" style="background:${c.hex}" title="${c.name}" aria-label="${c.name}"></button>
+            `).join('')}
+          </div>
+          <label class="slider-field">
+            <div class="slider-head">
+              <span>色相偏移</span>
+              <span class="mono-text accent-text" id="hsl-h-val">${ch.h}</span>
+            </div>
+            <input id="hsl-h-input" type="range" min="-30" max="30" value="${ch.h}">
+          </label>
+          <label class="slider-field">
+            <div class="slider-head">
+              <span>飽和度</span>
+              <span class="mono-text accent-text" id="hsl-s-val">${ch.s}</span>
+            </div>
+            <input id="hsl-s-input" type="range" min="-100" max="100" value="${ch.s}">
+          </label>
+          <label class="slider-field">
+            <div class="slider-head">
+              <span>明度</span>
+              <span class="mono-text accent-text" id="hsl-l-val">${ch.l}</span>
+            </div>
+            <input id="hsl-l-input" type="range" min="-100" max="100" value="${ch.l}">
+          </label>
+          <button type="button" class="btn btn-secondary btn-xs" id="reset-hsl-channel-btn">重設「${chMeta.name}」</button>
+          <p class="helper-text">小技巧：選擇「橘（膚色）」提高明度並微降飽和，可只提亮膚色而不影響天空與植物。</p>
+        </div>
+      `}
     `;
   } else if (state.activeTool === 'crop') {
     const ratios = ['free', '1:1', '4:5', '9:16', '16:9'];
@@ -1772,7 +1929,7 @@ function bindInspectorEvents() {
   body.querySelectorAll('[data-slider]').forEach((input) => {
     const key = input.dataset.slider;
     const valEl = body.querySelector(`[data-val-for="${key}"]`);
-    const unit = key.startsWith('mosaic.') ? 'px' : (key === 'filter.intensity' ? '%' : '');
+    const unit = key.startsWith('mosaic.') ? 'px' : ((key === 'filter.intensity' || key === 'beauty.texturePreserve') ? '%' : '');
     input.addEventListener('input', () => {
       const v = Number(input.value);
       setParamByPath(key, v);
@@ -1897,7 +2054,89 @@ function bindInspectorEvents() {
     });
   }
 
-  // Filter category tabs & presets
+  // Filter category tabs, presets & 3D LUT controls
+  body.querySelectorAll('[data-lut-id]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.lutId;
+      state.params.filter.lutId = state.params.filter.lutId === id ? 'none' : id;
+      pushHistory();
+      renderInspector();
+      renderCanvas();
+    });
+  });
+  const lutInput = body.querySelector('#lut-file-input');
+  if (lutInput) {
+    lutInput.addEventListener('change', (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          state.customLut = parseCubeLut(String(reader.result || ''));
+          state.params.filter.lutId = 'custom';
+          pushHistory();
+          renderInspector();
+          renderCanvas();
+          showToast(`已載入 3D LUT：${state.customLut.title}`);
+        } catch (err) {
+          showToast(err.message || '無法解析 .cube 檔案');
+        }
+      };
+      reader.readAsText(file);
+    });
+  }
+  const clearLutBtn = body.querySelector('#clear-lut-btn');
+  if (clearLutBtn) {
+    clearLutBtn.addEventListener('click', () => {
+      state.params.filter.lutId = 'none';
+      pushHistory();
+      renderInspector();
+      renderCanvas();
+    });
+  }
+
+  // Adjust panel: Smart Auto Enhance, Basic/HSL tabs & 8-channel HSL controls
+  const panelAutoBtn = body.querySelector('#panel-auto-enhance-btn');
+  if (panelAutoBtn) panelAutoBtn.addEventListener('click', applySmartAutoEnhance);
+
+  body.querySelectorAll('[data-adjust-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.adjustTab = btn.dataset.adjustTab;
+      renderInspector();
+      const histEl = document.getElementById('live-histogram');
+      if (histEl) drawHistogramCanvas(histEl, dom['editor-canvas']);
+    });
+  });
+  body.querySelectorAll('[data-hsl-idx]').forEach((dot) => {
+    dot.addEventListener('click', () => {
+      state.activeHslIndex = Number(dot.dataset.hslIdx);
+      renderInspector();
+      const histEl = document.getElementById('live-histogram');
+      if (histEl) drawHistogramCanvas(histEl, dom['editor-canvas']);
+    });
+  });
+  ['h', 's', 'l'].forEach((prop) => {
+    const el = body.querySelector(`#hsl-${prop}-input`);
+    if (!el) return;
+    const valEl = body.querySelector(`#hsl-${prop}-val`);
+    el.addEventListener('input', () => {
+      const v = Number(el.value);
+      state.params.adjust.hsl[state.activeHslIndex][prop] = v;
+      if (valEl) valEl.textContent = String(v);
+      renderCanvas();
+    });
+    el.addEventListener('change', () => pushHistory());
+  });
+  const resetHslBtn = body.querySelector('#reset-hsl-channel-btn');
+  if (resetHslBtn) {
+    resetHslBtn.addEventListener('click', () => {
+      state.params.adjust.hsl[state.activeHslIndex] = { h: 0, s: 0, l: 0 };
+      pushHistory();
+      renderInspector();
+      renderCanvas();
+    });
+  }
+
   body.querySelectorAll('[data-filter-cat]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.filterCategory = btn.dataset.filterCat;
@@ -2395,7 +2634,7 @@ function resetCurrentTool() {
   const tool = state.activeTool;
   if (tool === 'beauty') {
     state.params.beauty = {
-    smooth: 0, whiten: 0, faceLight: 0, antiShine: 0, darkCircles: 0, nasolabial: 0, contour: 0,
+    smooth: 0, texturePreserve: 60, whiten: 0, faceLight: 0, antiShine: 0, darkCircles: 0, nasolabial: 0, contour: 0,
     eyeBrighten: 0, browEnhance: 0, blush: 0, lipTint: 0, lipColor: 'adaptive', teethWhiten: 0,
     lift: 0, slim: 0, eye: 0, slimNose: 0,
     autoBlemish: false, manualSpot: false, protectBg: true
@@ -2427,7 +2666,7 @@ function resetCurrentTool() {
 function resetAll() {
   state.params = DEFAULT_PARAMS();
   state.params.beauty = {
-    smooth: 0, whiten: 0, faceLight: 0, antiShine: 0, darkCircles: 0, nasolabial: 0, contour: 0,
+    smooth: 0, texturePreserve: 60, whiten: 0, faceLight: 0, antiShine: 0, darkCircles: 0, nasolabial: 0, contour: 0,
     eyeBrighten: 0, browEnhance: 0, blush: 0, lipTint: 0, lipColor: 'adaptive', teethWhiten: 0,
     lift: 0, slim: 0, eye: 0, slimNose: 0,
     autoBlemish: false, manualSpot: false, protectBg: true
@@ -2651,9 +2890,17 @@ function bindGlobalEvents() {
     }
   });
 
-  // Undo / Redo / Compare / Reset
+  // Undo / Redo / Auto Enhance / Compare / Reset
   dom['undo-btn'].addEventListener('click', undo);
   dom['redo-btn'].addEventListener('click', redo);
+  if (dom['auto-enhance-btn']) dom['auto-enhance-btn'].addEventListener('click', applySmartAutoEnhance);
+  if (dom['smart-banner-apply']) dom['smart-banner-apply'].addEventListener('click', applySmartAutoEnhance);
+  if (dom['smart-banner-close']) {
+    dom['smart-banner-close'].addEventListener('click', () => {
+      state.smartBannerDismissed = true;
+      dom['smart-banner'].hidden = true;
+    });
+  }
   dom['compare-btn'].addEventListener('click', toggleCompare);
   dom['footer-compare-btn'].addEventListener('click', toggleCompare);
   dom['compare-badge'].addEventListener('click', toggleCompare);
@@ -2748,12 +2995,14 @@ function loadDemoPortrait() {
     state.faceProfile = null;
     state.faceProfiles = [];
     state.faceCacheKey = '';
+    updateSmartDiagnosis(c);
     pushHistory();
     renderCanvas();
   };
   img.onerror = () => {
     if (state.sourceVersion !== 0 || state.sourceCanvas) return;
     state.sourceCanvas = createDemoPortraitCanvas();
+    updateSmartDiagnosis(state.sourceCanvas);
     pushHistory();
     renderCanvas();
   };
