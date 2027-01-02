@@ -131,8 +131,8 @@ export function analyzePhotoStats(canvas) {
 
   const summary = tags.length > 0 ? tags.slice(0, 2).join(' · ') : '光影均衡';
   const suggestionLabel = tags.length > 0
-    ? `偵測到${summary} · 一鍵智慧修圖`
-    : '光影不錯 · 一鍵智慧微調更通透';
+    ? `偵測到${summary} · 一鍵智慧調色`
+    : '光影不錯 · 一鍵智慧調色更通透';
 
   return {
     hist,

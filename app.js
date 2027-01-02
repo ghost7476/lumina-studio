@@ -846,7 +846,7 @@ function applySmartAutoEnhance() {
   pushHistory();
   if (state.activeTool === 'adjust') renderInspector();
   renderCanvas();
-  showToast(`已智慧修圖：${reasons.join('、')}`);
+  showToast(`已智慧調色：${reasons.join('、')}`);
 }
 
 function switchActiveTool(toolId) {
@@ -1661,7 +1661,7 @@ function renderInspector() {
       <div class="control-group">
         <button type="button" class="btn btn-primary btn-block" id="panel-auto-enhance-btn">
           <span class="material-symbols-outlined" aria-hidden="true">auto_fix_high</span>
-          <span>一鍵智慧自動修圖</span>
+          <span>一鍵智慧調色（光影與白平衡）</span>
         </button>
         <div class="histogram-box">
           <div class="slider-head">
