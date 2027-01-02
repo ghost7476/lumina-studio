@@ -109,9 +109,11 @@ export function analyzePhotoStats(canvas) {
   const hazeScore = clamp((p10 - 20) / 85, 0, 1) * 0.55 + clamp((avgDarkCh - 35) / 90, 0, 1) * 0.45;
 
   const isUnderexposed = meanLum < 108 || p50 < 100;
-  const isOverexposed = meanLum > 175 || highlightClipRatio > 0.14;
+  // Only flag overexposure on genuinely blown-out highlights (not bright studio walls/sweaters)
+  const isOverexposed = highlightClipRatio > 0.16;
   const isBacklit = shadowClipRatio > 0.12 && p90 > 205;
-  const isHazy = hazeScore > 0.34 && contrastSpread < 215;
+  // Avoid mistaking clean light-toned studio portraits for atmospheric haze
+  const isHazy = hazeScore > 0.36 && p10 > 38 && contrastSpread < 165 && highlightClipRatio < 0.08 && meanLum < 165;
   const hasColorCast = Math.abs(castTemp) > 7 || Math.abs(castTint) > 6;
 
   const tags = [];
@@ -125,7 +127,7 @@ export function analyzePhotoStats(canvas) {
     else if (castTemp < -7) tags.push('色調偏暖');
     else if (castTint > 6) tags.push('略帶偏綠');
   }
-  if (contrastSpread < 155 && !isHazy) tags.push('層次偏平');
+  if (contrastSpread < 150 && !isHazy) tags.push('層次偏平');
 
   const summary = tags.length > 0 ? tags.slice(0, 2).join(' · ') : '光影均衡';
   const suggestionLabel = tags.length > 0
@@ -160,16 +162,23 @@ export function analyzePhotoStats(canvas) {
 }
 
 /**
- * Generate a balanced, conservative Auto Enhance patch from photo statistics.
+ * Generate a bright, clean, non-darkening Auto Enhance patch from photo statistics.
+ * Accepts either boolean `hasFaces` or `{ hasFaces, faceLum }`.
  */
-export function computeAutoEnhance(stats, hasFaces = false) {
+export function computeAutoEnhance(stats, options = {}) {
+  const hasFaces = typeof options === 'boolean' ? options : Boolean(options?.hasFaces);
+  const faceLum = (typeof options === 'object' && options !== null && typeof options.faceLum === 'number')
+    ? options.faceLum
+    : null;
+
   if (!stats) {
     return {
-      adjustPatch: { exposure: 4, shadows: 14, highlights: -10, contrast: 8, dehaze: 10, clarity: 8, vibrance: 10 },
-      reasons: ['柔和平衡光影']
+      adjustPatch: { exposure: 4, shadows: 12, highlights: 0, contrast: 6, dehaze: 0, clarity: 6, vibrance: 10 },
+      reasons: ['通透提亮', '細節微調']
     };
   }
 
+  const d = stats.diagnosis || {};
   const reasons = [];
   const patch = {
     exposure: 0,
@@ -184,56 +193,81 @@ export function computeAutoEnhance(stats, hasFaces = false) {
     tint: 0
   };
 
-  // Exposure toward target midtone (~128–136 for portraits)
-  const targetLum = hasFaces ? 134 : 126;
-  const lumDiff = targetLum - stats.meanLum;
-  if (Math.abs(lumDiff) > 8) {
-    patch.exposure = Math.round(clamp(lumDiff * 0.24, -18, 22));
-    if (patch.exposure > 2) reasons.push('曝光提亮');
-    if (patch.exposure < -2) reasons.push('曝光收斂');
+  // Exposure: prioritize face luminance for portraits; never darken light studio scenes unnecessarily
+  if (hasFaces && faceLum !== null) {
+    if (faceLum < 146) {
+      patch.exposure = Math.round(clamp((152 - faceLum) * 0.28, 3, 22));
+      reasons.push('人臉補光');
+    } else if (stats.highlightClipRatio > 0.16 && faceLum > 195) {
+      patch.exposure = -Math.round(clamp((faceLum - 190) * 0.18, 2, 6));
+      reasons.push('過曝收斂');
+    }
+  } else {
+    if (stats.meanLum < 126) {
+      patch.exposure = Math.round(clamp((128 - stats.meanLum) * 0.25, 3, 22));
+      reasons.push('曝光提亮');
+    } else if (stats.highlightClipRatio > 0.18) {
+      patch.exposure = -Math.round(clamp((stats.highlightClipRatio - 0.15) * 40, 2, 8));
+      reasons.push('過曝收斂');
+    }
   }
 
-  // Shadow recovery
-  if (stats.p10 < 55 || stats.shadowClipRatio > 0.08 || stats.diagnosis.isBacklit) {
-    patch.shadows = Math.round(clamp((65 - stats.p10) * 0.55 + (stats.diagnosis.isBacklit ? 16 : 0), 8, 36));
+  // Shadow recovery: gently lift dark areas for a clean, airy feel
+  if (stats.p10 < 62 || stats.shadowClipRatio > 0.06 || d.isBacklit || (faceLum !== null && faceLum < 140)) {
+    const faceBoost = (faceLum !== null && faceLum < 140) ? 10 : 0;
+    patch.shadows = Math.round(clamp((68 - stats.p10) * 0.48 + (d.isBacklit ? 14 : 0) + faceBoost, 10, 32));
     reasons.push('暗部提亮');
   }
 
-  // Highlight recovery
-  if (stats.p90 > 208 || stats.highlightClipRatio > 0.06) {
-    patch.highlights = Math.round(clamp(-((stats.p90 - 195) * 0.6 + stats.highlightClipRatio * 80), -34, -6));
+  // Highlight recovery: only pull back genuinely bright peaks (> 224)
+  if (stats.p90 > 224 || stats.highlightClipRatio > 0.08) {
+    patch.highlights = Math.round(clamp(-((Math.max(0, stats.p90 - 216)) * 0.65 + stats.highlightClipRatio * 65), -28, -5));
     reasons.push('高光救回');
   }
 
-  // Dehaze & Clarity (gentler on portraits so skin stays natural)
-  if (stats.hazeScore > 0.24) {
-    patch.dehaze = Math.round(clamp((stats.hazeScore - 0.18) * (hasFaces ? 36 : 58), 6, hasFaces ? 22 : 34));
+  // Dehaze: only apply when image is genuinely hazy so light backgrounds never get darkened
+  if (d.isHazy) {
+    patch.dehaze = Math.round(clamp((stats.hazeScore - 0.28) * (hasFaces ? 32 : 52), 6, hasFaces ? 14 : 24));
     reasons.push('通透去霧');
   }
-  if (stats.contrastSpread < 185) {
-    patch.contrast = Math.round(clamp((195 - stats.contrastSpread) * 0.16, 4, 18));
-    patch.clarity = Math.round(clamp((190 - stats.contrastSpread) * (hasFaces ? 0.08 : 0.16), 3, hasFaces ? 10 : 18));
+
+  // Gentle crispness without muddying shadows
+  if (stats.contrastSpread < 180) {
+    patch.contrast = Math.round(clamp((185 - stats.contrastSpread) * 0.12, 4, 10));
+    patch.clarity = Math.round(clamp((180 - stats.contrastSpread) * (hasFaces ? 0.08 : 0.14), 4, hasFaces ? 8 : 14));
     if (!reasons.includes('通透去霧')) reasons.push('層次強化');
-  } else if (!hasFaces) {
-    patch.clarity = 6;
+  } else {
+    patch.clarity = hasFaces ? 4 : 6;
   }
 
-  // Conservative Gray-World white balance (45% damping so intentional warm sunset stays warm)
-  if (Math.abs(stats.castTemp) > 4.5) {
-    patch.warmth = Math.round(clamp(stats.castTemp * 0.45, -12, 12));
+  // Conservative Gray-World white balance (keeps natural studio warmth intact)
+  if (Math.abs(stats.castTemp) > 6.5) {
+    patch.warmth = Math.round(clamp(stats.castTemp * 0.35, -10, 10));
     reasons.push('自動白平衡');
   }
-  if (Math.abs(stats.castTint) > 4.5) {
-    patch.tint = Math.round(clamp(stats.castTint * 0.40, -10, 10));
+  if (Math.abs(stats.castTint) > 6.5) {
+    patch.tint = Math.round(clamp(stats.castTint * 0.32, -8, 8));
     if (!reasons.includes('自動白平衡')) reasons.push('自動白平衡');
   }
 
-  // Subtle skin-safe vibrance boost
-  patch.vibrance = hasFaces ? 10 : 16;
+  // Skin-safe vibrance boost
+  patch.vibrance = hasFaces ? 10 : 15;
+
+  // Already well-balanced photos still get a fresh, subtly brighter micro-polish
+  if (patch.exposure === 0 && patch.shadows === 0 && patch.dehaze === 0) {
+    patch.exposure = 4;
+    patch.shadows = 10;
+    patch.clarity = Math.max(patch.clarity, 6);
+    if (reasons.length === 0) {
+      reasons.push('通透提亮', '細節微調');
+    } else if (!reasons.includes('通透提亮')) {
+      reasons.unshift('通透提亮');
+    }
+  }
 
   return {
     adjustPatch: patch,
-    reasons: reasons.length > 0 ? reasons.slice(0, 4) : ['微調通透度與鮮豔度']
+    reasons: reasons.length > 0 ? reasons.slice(0, 4) : ['通透提亮', '細節微調']
   };
 }
 

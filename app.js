@@ -836,7 +836,10 @@ function getActiveLutObject() {
 function applySmartAutoEnhance() {
   if (!state.sourceCanvas) return;
   const stats = state.photoStats || analyzePhotoStats(state.sourceCanvas);
-  const { adjustPatch, reasons } = computeAutoEnhance(stats, state.detectedFaces.length > 0);
+  const { adjustPatch, reasons } = computeAutoEnhance(stats, {
+    hasFaces: state.detectedFaces.length > 0,
+    faceLum: state.faceProfile ? state.faceProfile.skinLum : null
+  });
   Object.assign(state.params.adjust, adjustPatch);
   if (dom['smart-banner']) dom['smart-banner'].hidden = true;
   state.smartBannerDismissed = true;

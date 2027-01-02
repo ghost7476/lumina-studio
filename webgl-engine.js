@@ -360,12 +360,15 @@ const COLOR_PIPELINE_FS = `
       c = clamp(c + d * (1.0 - 4.0 * d * d) * k + d * (k * 0.35), 0.0, 1.0);
     }
 
-    // 5. Dehaze (atmospheric veil subtraction + gentle contrast/sat restore)
+    // 5. Dehaze (atmospheric veil subtraction + gentle brightness compensation so image stays airy)
     if (abs(u_dehaze) > 0.001) {
       float dh = u_dehaze / 100.0;
       float localMin = min(localBlur.r, min(localBlur.g, localBlur.b));
       float veil = smoothstep(0.08, 0.85, localMin) * 0.30 * dh;
       c = clamp((c - veil) / max(0.28, 1.0 - veil), 0.0, 1.0);
+      if (dh > 0.0) {
+        c = clamp(c * (1.0 + dh * 0.10), 0.0, 1.0);
+      }
       float dl = getLum(c);
       c = clamp(mix(vec3(dl), c, 1.0 + dh * 0.22), 0.0, 1.0);
     }
