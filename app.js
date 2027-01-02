@@ -434,6 +434,9 @@ const DEFAULT_PARAMS = () => ({
 const state = {
   theme: localStorage.getItem('lumina-theme') || 'warm-light',
   layout: localStorage.getItem('lumina-layout') || 'classic',
+  mode: localStorage.getItem('lumina-mode') || (window.innerWidth <= 900 ? 'easy' : 'pro'),
+  easyTab: 'beauty',
+  easyBeautyPreset: null,
   activeTool: 'beauty',
   comparing: false,
   compareSplit: 0.5,
@@ -571,6 +574,35 @@ function applyTheme(theme) {
     btn.classList.toggle('active', active);
     btn.setAttribute('aria-checked', String(active));
   });
+}
+
+function isOverlayActive() {
+  return state.activeTool === 'overlay' || (state.mode === 'easy' && state.easyTab === 'sticker');
+}
+
+function applyMode(mode, { persist = true, silent = false } = {}) {
+  if (mode !== 'easy' && mode !== 'pro') mode = 'pro';
+  state.mode = mode;
+  document.documentElement.setAttribute('data-mode', mode);
+  if (persist) {
+    try { localStorage.setItem('lumina-mode', mode); } catch { /* ignore */ }
+  }
+  document.querySelectorAll('[data-mode-btn]').forEach((btn) => {
+    const active = btn.dataset.modeBtn === mode;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  });
+  if (dom['inspector-panel']) {
+    dom['inspector-panel'].classList.remove('collapsed', 'sheet-collapsed');
+  }
+  if (dom['inspector-toggle-btn']) {
+    dom['inspector-toggle-btn'].setAttribute('aria-expanded', 'true');
+  }
+  renderInspector();
+  renderCanvas();
+  if (!silent) {
+    showToast(mode === 'easy' ? '已切換為「一鍵模式」（小白快速修圖）' : '已切換為「專業模式」（完整工作站）');
+  }
 }
 
 function applyLayout(layout) {
@@ -1267,7 +1299,7 @@ function applyViewportTransform() {
   frame.style.transform = `translate(${state.panX}px, ${state.panY}px) scale(${state.zoom})`;
 
   const isDrawTool = state.activeTool === 'mosaic' || (state.activeTool === 'beauty' && state.params.beauty.manualSpot);
-  const isOverlayTool = state.activeTool === 'overlay' && state.params.overlay.items.length > 0;
+  const isOverlayTool = isOverlayActive() && state.params.overlay.items.length > 0;
   const showGrab = state.spaceHeld || (state.zoom > 1 && !isDrawTool && !isOverlayTool);
 
   vp.classList.toggle('cursor-grabbing', state.isPanning);
@@ -1469,7 +1501,9 @@ function renderCanvas() {
     updateCanvasMeta();
     return;
   } else if (dom['mode-badge-text']) {
-    dom['mode-badge-text'].textContent = TOOL_META[state.activeTool].badge;
+    dom['mode-badge-text'].textContent = state.mode === 'easy'
+      ? '一鍵模式 · 點選即完成'
+      : TOOL_META[state.activeTool].badge;
   }
 
   // Trigger async MediaPipe face detection when source or crop/orientation changes
@@ -1640,7 +1674,7 @@ function renderCanvas() {
   }
 
   // Snap center guide lines during overlay drag
-  if (state.activeTool === 'overlay' && !state.exporting && (state.snapGuideX || state.snapGuideY)) {
+  if (isOverlayActive() && !state.exporting && (state.snapGuideX || state.snapGuideY)) {
     ctx.save();
     ctx.strokeStyle = 'rgba(200, 78, 63, 0.85)';
     ctx.lineWidth = Math.max(1.5, outW * 0.002);
@@ -1715,7 +1749,7 @@ function renderCanvas() {
     }
 
     // Selection bounding box + scale & rotate handles
-    if (state.activeTool === 'overlay' && !state.exporting && state.selectedOverlayId === item.id) {
+    if (isOverlayActive() && !state.exporting && state.selectedOverlayId === item.id) {
       ctx.globalAlpha = 1;
       ctx.shadowColor = 'transparent';
       ctx.shadowBlur = 0;
@@ -1838,7 +1872,362 @@ function toggleHtml({ key, icon, title, desc = '', checked }) {
   `;
 }
 
+const EASY_FILTER_IDS = [
+  'none', 'japanese', 'warm-cream', 'fuji-classic', 'kodak-gold',
+  'teal-orange', 'milk-tea', 'golden-hour', 'forest-moody', 'mono'
+];
+
+const EASY_BEAUTY_DESCS = {
+  natural: '柔和提亮、保留原生膚質',
+  'clean-matte': '去油光修容、俐落立體感',
+  portrait: '清透光感、微修五官氣色',
+  vitality: '元氣紅潤、自然亮眼'
+};
+
+function renderEasyInspector() {
+  dom['inspector-icon'].textContent = 'auto_awesome';
+  dom['inspector-title'].textContent = '一鍵快速修圖';
+  dom['mode-badge-text'].textContent = '一鍵模式 · 點選即完成';
+
+  const body = dom['inspector-body'];
+  const p = state.params;
+  const tab = state.easyTab || 'beauty';
+  const tabs = [
+    { id: 'beauty', name: '一鍵變美' },
+    { id: 'filter', name: '風格濾鏡' },
+    { id: 'frame', name: '景深相框' },
+    { id: 'sticker', name: '貼紙文字' },
+    { id: 'crop', name: '裁切匯出' }
+  ];
+
+  const easyFilters = EASY_FILTER_IDS
+    .map((id) => FILTERS.find((f) => f.id === id))
+    .filter(Boolean);
+
+  let content = '';
+  if (tab === 'beauty') {
+    content = `
+      <div class="control-group">
+        <button type="button" class="btn btn-primary btn-block easy-hero-btn" id="easy-auto-enhance-btn">
+          <span class="material-symbols-outlined" aria-hidden="true">auto_fix_high</span>
+          <span>一鍵智慧調色（救光影與白平衡）</span>
+        </button>
+        <p class="helper-text">${state.faceStatus === 'ready' ? `已偵測 ${state.detectedFaces.length} 張人臉，套用美顏時會依膚況自動微調。` : '匯入人像即可啟用 468 點智慧美顏，非人像也可用上方智慧調色。'}</p>
+      </div>
+      <div class="control-group">
+        <span class="section-label">一鍵美顏風格</span>
+        <div class="easy-preset-grid">
+          ${BEAUTY_PRESETS.map((bp) => `
+            <button type="button" class="easy-preset-card ${state.easyBeautyPreset === bp.id ? 'active' : ''}" data-easy-beauty="${bp.id}">
+              <span class="easy-preset-title">${bp.name}</span>
+              <span class="easy-preset-sub">${EASY_BEAUTY_DESCS[bp.id] || '自然推薦'}</span>
+            </button>
+          `).join('')}
+        </div>
+        <button type="button" class="chip-btn ${state.easyBeautyPreset === 'none' ? 'active' : ''}" data-easy-beauty="none">
+          <span class="material-symbols-outlined" aria-hidden="true">block</span>
+          <span>原圖（關閉美顏）</span>
+        </button>
+        ${toggleHtml({ key: 'beauty.autoBlemish', icon: 'auto_fix_high', title: '自動去斑', desc: '柔和淡化細小斑點，不傷臉部光影', checked: p.beauty.autoBlemish })}
+      </div>
+    `;
+  } else if (tab === 'filter') {
+    content = `
+      <div class="control-group">
+        ${sliderHtml({ key: 'filter.intensity', label: '濾鏡強度', value: p.filter.intensity, unit: '%' })}
+        <span class="section-label">精選人氣濾鏡</span>
+        <div class="chip-grid">
+          ${easyFilters.map((f) => `
+            <button type="button" class="chip-btn ${p.filter.id === f.id ? 'active' : ''}" data-easy-filter="${f.id}">
+              <span class="filter-swatch" style="background:${f.swatch}"></span>
+              <span>${f.name}</span>
+            </button>
+          `).join('')}
+        </div>
+      </div>
+      <div class="control-group">
+        <span class="section-label">電影級 3D LUT</span>
+        <div class="lut-chip-row">
+          ${BUILTIN_LUTS.map((l) => `
+            <button type="button" class="chip-btn ${p.filter.lutId === l.id ? 'active' : ''}" data-lut-id="${l.id}">
+              <span class="material-symbols-outlined" aria-hidden="true">movie_filter</span>
+              <span>${l.name}</span>
+            </button>
+          `).join('')}
+        </div>
+      </div>
+    `;
+  } else if (tab === 'frame') {
+    const bokehPresets = [
+      { val: 0, name: '關閉景深' },
+      { val: 40, name: '柔和散景' },
+      { val: 80, name: '單眼大光圈' }
+    ];
+    const cutouts = [
+      { id: 'original', name: '保留原景' },
+      { id: 'transparent', name: '透明去背' },
+      { id: 'white', name: '證件白底' },
+      { id: 'cream', name: '奶油暖底' },
+      { id: 'gradient', name: '棚拍漸層' }
+    ];
+    const frames = [
+      { id: 'none', name: '無相框' },
+      { id: 'leica', name: '徠卡白邊' },
+      { id: 'fuji', name: '富士底片' },
+      { id: 'polaroid', name: '拍立得' },
+      { id: 'cinema-dark', name: '暗夜膠片' }
+    ];
+    content = `
+      <div class="control-group">
+        <span class="section-label">一鍵人像景深</span>
+        <div class="chip-grid chip-grid-3">
+          ${bokehPresets.map((bp) => `
+            <button type="button" class="chip-btn ${(p.beauty.bokeh || 0) === bp.val ? 'active' : ''}" data-easy-bokeh="${bp.val}">
+              <span>${bp.name}</span>
+            </button>
+          `).join('')}
+        </div>
+      </div>
+      <div class="control-group">
+        <span class="section-label">一鍵去背換底</span>
+        <div class="chip-grid chip-grid-3">
+          ${cutouts.map((c) => `
+            <button type="button" class="chip-btn ${(p.beauty.cutoutMode || 'original') === c.id ? 'active' : ''}" data-cutout-mode="${c.id}">
+              <span>${c.name}</span>
+            </button>
+          `).join('')}
+        </div>
+        ${state.bgSegmenting ? `<p class="helper-text">人物輪廓分析中，請稍候...</p>` : ''}
+      </div>
+      <div class="control-group">
+        <span class="section-label">攝影白邊相框（EXIF）</span>
+        <div class="chip-grid chip-grid-3">
+          ${frames.map((fs) => `
+            <button type="button" class="chip-btn ${(p.social.frameStyle || 'none') === fs.id ? 'active' : ''}" data-frame-style="${fs.id}">
+              <span>${fs.name}</span>
+            </button>
+          `).join('')}
+        </div>
+      </div>
+    `;
+  } else if (tab === 'sticker') {
+    content = `
+      <div class="control-group">
+        <span class="section-label">快速加文字</span>
+        <div class="preset-save-row">
+          <input id="overlay-text-input" type="text" value="${state.overlayDraftText}" placeholder="輸入一句話...">
+          <button type="button" class="btn btn-primary btn-xs" id="easy-add-text-btn">加入</button>
+        </div>
+      </div>
+      <div class="control-group">
+        <span class="section-label">可愛手繪貼紙（點擊即放上畫布）</span>
+        <div class="sticker-grid">
+          ${IMAGE_STICKERS.map((s) => `
+            <button type="button" class="sticker-btn" data-sticker-id="${s.id}" title="${s.name}" aria-label="加入貼紙 ${s.name}">
+              <img src="${s.src}" alt="${s.name}" loading="lazy">
+            </button>
+          `).join('')}
+        </div>
+      </div>
+      ${p.overlay.items.length > 0 ? `
+        <div class="control-group">
+          <span class="section-label">已加入圖層 (${p.overlay.items.length})</span>
+          <div class="overlay-list">
+            ${p.overlay.items.map((it) => `
+              <div class="list-item" data-select-overlay="${it.id}" style="cursor:pointer;">
+                <span class="list-item-text">
+                  ${it.type === 'image-sticker'
+                    ? `<img class="list-item-thumb" src="${it.src}" alt=""><span>${it.name}</span>`
+                    : it.text}
+                </span>
+                <button type="button" class="btn btn-tertiary btn-xs" data-remove-overlay="${it.id}">刪除</button>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      ` : ''}
+    `;
+  } else {
+    const ratios = ['free', '1:1', '4:5', '9:16', '16:9'];
+    content = `
+      <div class="control-group">
+        <span class="section-label">快速裁切比例</span>
+        <div class="chip-grid chip-grid-3">
+          ${ratios.map((r) => `
+            <button type="button" class="chip-btn ${p.crop.ratio === r ? 'active' : ''}" data-crop-ratio="${r}">
+              <span>${r === 'free' ? '自由' : r}</span>
+            </button>
+          `).join('')}
+        </div>
+        <div class="chip-grid chip-grid-3">
+          <button type="button" class="chip-btn" id="rotate-left-btn"><span class="material-symbols-outlined">rotate_left</span><span>左旋</span></button>
+          <button type="button" class="chip-btn" id="rotate-right-btn"><span class="material-symbols-outlined">rotate_right</span><span>右旋</span></button>
+          <button type="button" class="chip-btn ${p.crop.flipX ? 'active' : ''}" id="flip-x-btn"><span class="material-symbols-outlined">flip</span><span>翻轉</span></button>
+        </div>
+      </div>
+      <div class="control-group">
+        <span class="section-label">水平線微調拉直</span>
+        <label class="slider-field">
+          <div class="slider-head">
+            <span>傾斜角度</span>
+            <span class="mono-text accent-text" id="straighten-val">${Number(p.crop.straighten || 0).toFixed(1)}°</span>
+          </div>
+          <input id="straighten-input" type="range" min="-45" max="45" step="0.5" value="${p.crop.straighten || 0}">
+        </label>
+      </div>
+      <div class="control-group">
+        <span class="section-label">完成匯出</span>
+        <div class="chip-grid">
+          <button type="button" class="btn btn-secondary btn-block" id="easy-copy-btn">
+            <span class="material-symbols-outlined" aria-hidden="true">content_copy</span>
+            <span>複製圖片</span>
+          </button>
+          <button type="button" class="btn btn-primary btn-block" id="easy-export-btn">
+            <span class="material-symbols-outlined" aria-hidden="true">download</span>
+            <span>下載成品</span>
+          </button>
+        </div>
+      </div>
+    `;
+  }
+
+  body.innerHTML = `
+    <div class="easy-tab-bar" role="tablist" aria-label="一鍵模式功能">
+      ${tabs.map((t) => `
+        <button type="button" role="tab" aria-selected="${tab === t.id}" class="filter-cat-pill ${tab === t.id ? 'active' : ''}" data-easy-tab="${t.id}">${t.name}</button>
+      `).join('')}
+    </div>
+    ${content}
+    <button type="button" class="easy-switch-pro-btn" id="easy-to-pro-btn">
+      <span class="material-symbols-outlined" aria-hidden="true">tune</span>
+      <span>想微調細節？切換至「專業模式」→</span>
+    </button>
+  `;
+
+  bindInspectorEvents();
+  bindEasyInspectorEvents(body);
+}
+
+function bindEasyInspectorEvents(body) {
+  body.querySelectorAll('[data-easy-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.easyTab = btn.dataset.easyTab;
+      renderInspector();
+      renderCanvas();
+    });
+  });
+
+  const autoBtn = body.querySelector('#easy-auto-enhance-btn');
+  if (autoBtn) autoBtn.addEventListener('click', applySmartAutoEnhance);
+
+  body.querySelectorAll('[data-easy-beauty]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.easyBeauty;
+      state.easyBeautyPreset = id;
+      if (id === 'none') {
+        Object.assign(state.params.beauty, {
+          smooth: 0, whiten: 0, faceLight: 0, antiShine: 0,
+          darkCircles: 0, nasolabial: 0, contour: 0,
+          slim: 0, lift: 0, eye: 0, slimNose: 0,
+          eyeBrighten: 0, browEnhance: 0, blush: 0, lipTint: 0, teethWhiten: 0,
+          autoBlemish: false
+        });
+        pushHistory();
+        renderInspector();
+        renderCanvas();
+        showToast('已關閉美顏，回到原圖膚質');
+        return;
+      }
+      const preset = BEAUTY_PRESETS.find((bp) => bp.id === id);
+      if (!preset) return;
+      const pfs = state.faceProfiles;
+      const scaled = { ...preset.values, lipColor: 'adaptive' };
+      if (pfs && pfs.length > 0) {
+        const avg = (k) => pfs.reduce((sum, pf) => sum + pf[k], 0) / pfs.length;
+        scaled.smooth = Math.round(scaled.smooth * avg('smoothNeed'));
+        scaled.whiten = Math.round(scaled.whiten * avg('whitenNeed'));
+        scaled.faceLight = Math.round(scaled.faceLight * avg('lightNeed'));
+        scaled.antiShine = Math.round(scaled.antiShine * avg('shineNeed'));
+        scaled.darkCircles = Math.round(scaled.darkCircles * avg('darkCircleNeed'));
+        scaled.blush = Math.round(scaled.blush * avg('blushNeed'));
+        scaled.lipTint = Math.round(scaled.lipTint * avg('lipNeed'));
+      }
+      Object.assign(state.params.beauty, scaled);
+      pushHistory();
+      renderInspector();
+      renderCanvas();
+      showToast(`已一鍵套用「${preset.name}」`);
+    });
+  });
+
+  body.querySelectorAll('[data-easy-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.params.filter.id = btn.dataset.easyFilter;
+      pushHistory();
+      renderInspector();
+      renderCanvas();
+    });
+  });
+
+  body.querySelectorAll('[data-easy-bokeh]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const val = Number(btn.dataset.easyBokeh);
+      state.params.beauty.bokeh = val;
+      if (val > 0) state.params.beauty.cutoutMode = 'original';
+      if (val > 0 && !state.personMaskCanvas && !state.bgSegmenting) {
+        ensurePersonMask();
+      }
+      pushHistory();
+      renderInspector();
+      renderCanvas();
+    });
+  });
+
+  const easyAddText = body.querySelector('#easy-add-text-btn');
+  if (easyAddText) {
+    easyAddText.addEventListener('click', () => {
+      const txt = state.overlayDraftText.trim();
+      if (!txt) {
+        showToast('請先輸入文字內容');
+        return;
+      }
+      const id = `ov-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`;
+      state.params.overlay.items.push({
+        id,
+        type: 'text',
+        text: txt,
+        size: 56,
+        color: '#FFFFFF',
+        style: 'pill',
+        font: 'sans',
+        rotation: 0,
+        opacity: 1,
+        x: 0.5,
+        y: 0.78
+      });
+      state.selectedOverlayId = id;
+      pushHistory();
+      renderInspector();
+      renderCanvas();
+    });
+  }
+
+  const easyCopy = body.querySelector('#easy-copy-btn');
+  if (easyCopy) easyCopy.addEventListener('click', copyCanvasToClipboard);
+  const easyExport = body.querySelector('#easy-export-btn');
+  if (easyExport) easyExport.addEventListener('click', openExportModal);
+
+  const toProBtn = body.querySelector('#easy-to-pro-btn');
+  if (toProBtn) {
+    toProBtn.addEventListener('click', () => applyMode('pro'));
+  }
+}
+
 function renderInspector() {
+  if (state.mode === 'easy') {
+    renderEasyInspector();
+    return;
+  }
   const meta = TOOL_META[state.activeTool];
   dom['inspector-icon'].textContent = meta.icon;
   dom['inspector-title'].textContent = meta.label;
@@ -3764,7 +4153,7 @@ function bindCanvasPointerEvents() {
       return;
     }
 
-    if (state.activeTool === 'overlay' && state.params.overlay.items.length > 0) {
+    if (isOverlayActive() && state.params.overlay.items.length > 0) {
       const outW = canvas.width;
       const outH = canvas.height;
       const ctx = canvas.getContext('2d');
@@ -3963,6 +4352,30 @@ function bindCanvasPointerEvents() {
    ============================================================ */
 function resetCurrentTool() {
   const def = DEFAULT_PARAMS();
+  if (state.mode === 'easy') {
+    const t = state.easyTab || 'beauty';
+    if (t === 'beauty') {
+      state.params.beauty = { ...def.beauty, smooth: 0, whiten: 0 };
+      state.params.spots = [];
+      state.easyBeautyPreset = null;
+    } else if (t === 'filter') {
+      state.params.filter = def.filter;
+    } else if (t === 'frame') {
+      state.params.beauty.bokeh = 0;
+      state.params.beauty.cutoutMode = 'original';
+      state.params.social.frameStyle = 'none';
+    } else if (t === 'sticker') {
+      state.params.overlay = def.overlay;
+      state.selectedOverlayId = null;
+    } else if (t === 'crop') {
+      state.params.crop = def.crop;
+    }
+    pushHistory();
+    renderInspector();
+    renderCanvas();
+    showToast('已重設目前項目');
+    return;
+  }
   const tool = state.activeTool;
   if (tool === 'beauty') {
     state.params.beauty = {
@@ -4183,6 +4596,13 @@ function bindGlobalEvents() {
     });
   });
 
+  // Dual mode switcher (一鍵模式 / 專業模式)
+  document.querySelectorAll('[data-mode-btn]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      applyMode(btn.dataset.modeBtn);
+    });
+  });
+
   // Layout mode switcher
   document.querySelectorAll('[data-layout-btn]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -4238,7 +4658,7 @@ function bindGlobalEvents() {
         panelEl.classList.remove('sheet-collapsed');
       }
       const maxH = Math.round(window.innerHeight * 0.6);
-      const nextH = Math.max(48, Math.min(maxH, drag.startH - drag.dy));
+      const nextH = Math.max(56, Math.min(maxH, drag.startH - drag.dy));
       panelEl.style.maxHeight = `${nextH}px`;
     });
     const finishDrag = (e) => {
@@ -4525,9 +4945,9 @@ function init() {
   cacheDom();
   applyTheme(state.theme);
   applyLayout(state.layout);
+  applyMode(state.mode, { persist: false, silent: true });
   bindGlobalEvents();
   bindCanvasPointerEvents();
-  renderInspector();
   setupPWA();
   loadDemoPortrait();
   // Check for auto-saved draft in IndexedDB

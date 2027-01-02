@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-Hant" data-theme="warm-light" data-layout="classic">
+<html lang="zh-Hant" data-theme="warm-light" data-layout="classic" data-mode="pro">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
@@ -16,7 +16,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Alata&family=Instrument+Sans:wght@400;500;600;700&family=Noto+Sans+TC:wght@400;500;600;700&family=Red+Hat+Mono:wght@500&display=swap" rel="stylesheet">
   <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200&display=block" rel="stylesheet">
-  <link rel="stylesheet" href="./styles.css?v=21">
+  <link rel="stylesheet" href="./styles.css?v=23">
 </head>
 <body>
   <div class="app-shell">
@@ -80,10 +80,22 @@
           <span class="btn-label desktop-only">前後對比</span>
         </button>
 
-        <div class="divider desktop-only" aria-hidden="true"></div>
+        <!-- Dual Mode Switcher: 一鍵模式 / 專業模式 (always visible on Desktop & Mobile) -->
+        <div class="segmented-control mode-switcher" role="group" aria-label="修圖模式切換">
+          <button type="button" class="seg-btn" data-mode-btn="easy" aria-pressed="false" title="小白快速修圖：一鍵調色、美顏、濾鏡、景深與相框">
+            <span class="material-symbols-outlined" aria-hidden="true">auto_awesome</span>
+            <span>一鍵</span><span class="mode-suffix">模式</span>
+          </button>
+          <button type="button" class="seg-btn active" data-mode-btn="pro" aria-pressed="true" title="專業工作站：完整 9 大工具、曲線、HSL、3D LUT 與批次處理">
+            <span class="material-symbols-outlined" aria-hidden="true">tune</span>
+            <span>專業</span><span class="mode-suffix">模式</span>
+          </button>
+        </div>
+
+        <div class="divider desktop-only pro-only" aria-hidden="true"></div>
 
         <!-- Desktop Layout Mode Switcher: 經典版型 / 專注畫布 -->
-        <div class="segmented-control desktop-only" role="group" aria-label="工作區版型切換">
+        <div class="segmented-control desktop-only pro-only" role="group" aria-label="工作區版型切換">
           <button type="button" class="seg-btn active" data-layout-btn="classic" aria-pressed="true">
             <span class="material-symbols-outlined" aria-hidden="true">view_sidebar</span>
             <span>經典版型</span>
@@ -395,6 +407,6 @@
   <!-- Toast Notification -->
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-  <script type="module" src="./app.js?v=21"></script>
+  <script type="module" src="./app.js?v=23"></script>
 </body>
 </html>

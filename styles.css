@@ -1457,8 +1457,9 @@ input[type="range"] {
   display: none;
 }
 
-@media (max-width: 1240px) {
-  .desktop-xl-only {
+@media (max-width: 1420px) {
+  .desktop-xl-only,
+  .topbar .status-chip {
     display: none;
   }
 
@@ -1468,12 +1469,8 @@ input[type="range"] {
   }
 
   .topbar .btn {
-    padding: 6px 9px;
+    padding: 6px 8px;
     font-size: 12px;
-  }
-
-  .topbar .status-chip {
-    display: none;
   }
 
   .topbar .seg-btn {
@@ -1482,7 +1479,7 @@ input[type="range"] {
   }
 }
 
-@media (max-width: 1080px) {
+@media (max-width: 1340px) {
   .topbar-center .btn-label,
   .topbar-right .theme-picker-wrap .btn-label,
   .topbar-right .theme-picker-wrap .chevron-icon {
@@ -1585,6 +1582,7 @@ input[type="range"] {
     transform: none !important;
     pointer-events: auto !important;
     order: 2;
+    overflow: hidden;
     transition: max-height 200ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 
@@ -1597,7 +1595,11 @@ input[type="range"] {
   }
 
   .inspector-panel.sheet-collapsed {
-    max-height: 48px;
+    max-height: 58px;
+  }
+
+  .inspector-panel.sheet-collapsed .inspector-header {
+    border-bottom: 0;
   }
 
   .inspector-panel.sheet-collapsed .inspector-body,
@@ -1831,4 +1833,166 @@ input[type="range"] {
 
 .modal-footer {
   flex-wrap: wrap;
+}
+
+/* ============================================================
+   Dual Mode: 一鍵模式 (easy) vs 專業模式 (pro) (v23)
+   ============================================================ */
+[data-mode="easy"] .tool-rail {
+  display: none !important;
+}
+
+[data-mode="easy"] .pro-only {
+  display: none !important;
+}
+
+[data-mode="easy"] .inspector-panel {
+  width: 332px;
+}
+
+[data-mode="easy"] .inspector-header {
+  background: linear-gradient(135deg, rgba(140, 78, 63, 0.08), transparent 70%);
+}
+
+.mode-switcher {
+  flex-shrink: 0;
+}
+
+.easy-hero-btn {
+  padding: 12px 14px;
+  font-size: 14px;
+  font-weight: 600;
+  border-radius: 12px;
+}
+
+.easy-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.easy-preset-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--outline-variant);
+  background: var(--surface-lowest);
+  color: var(--on-surface);
+  text-align: left;
+  transition: border-color 120ms ease-out, background-color 120ms ease-out, transform 120ms ease-out;
+}
+
+.easy-preset-card:hover {
+  background: var(--surface-high);
+  border-color: var(--primary);
+}
+
+.easy-preset-card.active {
+  border-color: var(--primary);
+  background: rgba(140, 78, 63, 0.12);
+}
+
+.easy-preset-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.easy-preset-sub {
+  font-size: 11px;
+  color: var(--on-surface-variant);
+}
+
+.easy-switch-pro-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px dashed var(--outline-variant);
+  background: transparent;
+  color: var(--on-surface-variant);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.easy-switch-pro-btn:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+  background: var(--surface-high);
+}
+
+.easy-tab-bar {
+  display: flex;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+  gap: 5px;
+}
+
+.easy-tab-bar .filter-cat-pill {
+  padding: 4px 8px;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.easy-tab-bar::-webkit-scrollbar {
+  display: none;
+}
+
+@media (max-width: 900px) {
+  [data-mode="easy"] .inspector-panel {
+    width: 100%;
+  }
+
+  .mode-switcher .seg-btn {
+    padding: 4px 8px;
+    font-size: 12px;
+  }
+}
+
+@media (max-width: 640px) {
+  .topbar {
+    gap: 3px;
+    padding: 0 6px;
+  }
+
+  .topbar-group {
+    gap: 3px;
+  }
+
+  .brand-mark {
+    width: 30px;
+    height: 30px;
+  }
+
+  .topbar .btn {
+    padding: 5px 6px;
+    min-width: 0;
+  }
+
+  .topbar .btn-primary {
+    padding: 5px 8px;
+  }
+
+  .mode-switcher .mode-suffix,
+  .mode-switcher .material-symbols-outlined {
+    display: none;
+  }
+
+  .mode-switcher .seg-btn {
+    padding: 4px 8px;
+    font-size: 12px;
+  }
+
+  #auto-enhance-btn {
+    display: none;
+  }
+
+  .topbar .btn-label {
+    display: none;
+  }
 }
