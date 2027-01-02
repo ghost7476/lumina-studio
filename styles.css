@@ -1996,3 +1996,85 @@ input[type="range"] {
     display: none;
   }
 }
+
+/* ============================================================
+   Brush / Doodle Drawing Tool
+   ============================================================ */
+.draw-brush-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.draw-brush-btn {
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 6px;
+  font-size: 12px;
+}
+
+.draw-brush-btn .material-symbols-outlined {
+  font-size: 19px;
+}
+
+.draw-color-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 7px;
+  align-items: center;
+}
+
+.draw-swatch {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1;
+  border-radius: 999px;
+  border: 1.5px solid rgba(120, 96, 82, 0.32);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.25);
+  cursor: pointer;
+  padding: 0;
+  transition: transform 0.14s ease, box-shadow 0.14s ease, border-color 0.14s ease;
+}
+
+.draw-swatch:hover {
+  transform: scale(1.08);
+}
+
+.draw-swatch.active {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 2px var(--surface-lowest), 0 0 0 4px var(--primary);
+  transform: scale(1.08);
+}
+
+.draw-swatch-custom {
+  display: grid;
+  place-items: center;
+  background: conic-gradient(#ff4d6d, #ffd166, #38b000, #3a86ff, #9b5de5, #ff4d6d);
+  color: #fff;
+  overflow: hidden;
+}
+
+.draw-swatch-custom input[type="color"] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.draw-swatch-custom .material-symbols-outlined {
+  font-size: 15px;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+}
+
+.draw-action-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.control-group.is-muted .draw-color-grid {
+  opacity: 0.45;
+}

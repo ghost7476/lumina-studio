@@ -16,7 +16,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Alata&family=Instrument+Sans:wght@400;500;600;700&family=Noto+Sans+TC:wght@400;500;600;700&family=Red+Hat+Mono:wght@500&display=swap" rel="stylesheet">
   <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200&display=block" rel="stylesheet">
-  <link rel="stylesheet" href="./styles.css?v=24">
+  <link rel="stylesheet" href="./styles.css?v=25">
 </head>
 <body>
   <div class="app-shell">
@@ -86,7 +86,7 @@
             <span class="material-symbols-outlined" aria-hidden="true">auto_awesome</span>
             <span>一鍵</span><span class="mode-suffix">模式</span>
           </button>
-          <button type="button" class="seg-btn active" data-mode-btn="pro" aria-pressed="true" title="專業工作站：完整 9 大工具、曲線、HSL、3D LUT 與批次處理">
+          <button type="button" class="seg-btn active" data-mode-btn="pro" aria-pressed="true" title="專業工作站：完整 10 大工具、曲線、HSL、3D LUT 與批次處理">
             <span class="material-symbols-outlined" aria-hidden="true">tune</span>
             <span>專業</span><span class="mode-suffix">模式</span>
           </button>
@@ -182,6 +182,10 @@
         <button type="button" class="tool-btn" data-tool="overlay">
           <span class="material-symbols-outlined" aria-hidden="true">text_fields</span>
           <span>文字/貼紙</span>
+        </button>
+        <button type="button" class="tool-btn" data-tool="draw">
+          <span class="material-symbols-outlined" aria-hidden="true">brush</span>
+          <span>畫筆</span>
         </button>
         <button type="button" class="tool-btn" data-tool="mosaic">
           <span class="material-symbols-outlined" aria-hidden="true">blur_on</span>
@@ -386,6 +390,6 @@
   <!-- Toast Notification -->
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-  <script type="module" src="./app.js?v=24"></script>
+  <script type="module" src="./app.js?v=25"></script>
 </body>
 </html>

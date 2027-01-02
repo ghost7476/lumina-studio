@@ -62,11 +62,35 @@ const TOOL_META = {
   adjust: { label: '調色', icon: 'tune', badge: '調色即時預覽' },
   beauty: { label: '美顏', icon: 'face_retouching_natural', badge: '美顏即時預覽' },
   overlay: { label: '文字/貼紙', icon: 'text_fields', badge: '拖曳文字或貼紙調整位置' },
+  draw: { label: '畫筆', icon: 'brush', badge: '在照片上自由塗鴉' },
   mosaic: { label: '馬賽克', icon: 'blur_on', badge: '在畫布塗抹馬賽克' },
   collage: { label: '拼圖', icon: 'dashboard', badge: '多圖拼圖模式' },
   social: { label: '配圖/相框', icon: 'aspect_ratio', badge: '社群比例與 EXIF 相框' },
   batch: { label: '批次處理', icon: 'dynamic_feed', badge: '批次壓縮與浮水印' }
 };
+
+const DRAW_BRUSHES = [
+  { id: 'pen', name: '畫筆', icon: 'draw' },
+  { id: 'highlighter', name: '螢光筆', icon: 'stylus_highlighter' },
+  { id: 'rainbow', name: '彩虹筆', icon: 'looks' },
+  { id: 'glow', name: '發光筆', icon: 'flare' },
+  { id: 'eraser', name: '橡皮擦', icon: 'ink_eraser' }
+];
+
+const DRAW_COLORS = [
+  { hex: '#FF4D6D', name: '草莓紅' },
+  { hex: '#FF8C42', name: '橘子橙' },
+  { hex: '#FFD166', name: '太陽黃' },
+  { hex: '#4ECDC4', name: '薄荷綠' },
+  { hex: '#38B000', name: '草地綠' },
+  { hex: '#48CAE4', name: '天空藍' },
+  { hex: '#3A86FF', name: '寶石藍' },
+  { hex: '#9B5DE5', name: '葡萄紫' },
+  { hex: '#FF85C0', name: '泡泡粉' },
+  { hex: '#FFFFFF', name: '純白' },
+  { hex: '#2B2B2B', name: '炭黑' },
+  { hex: '#8D5524', name: '可可棕' }
+];
 
 const THEME_META_COLOR = {
   'warm-light': '#8C4E3F',
@@ -415,6 +439,13 @@ const DEFAULT_PARAMS = () => ({
   overlay: {
     items: []
   },
+  draw: {
+    brush: 'pen',
+    color: '#FF4D6D',
+    size: 12,
+    opacity: 100,
+    strokes: []
+  },
   mosaic: {
     brushSize: 32,
     blockSize: 16,
@@ -458,6 +489,8 @@ const state = {
   dragOffset: { x: 0, y: 0 },
   isPaintingMosaic: false,
   activeMosaicStroke: null,
+  isPaintingDraw: false,
+  activeDrawStroke: null,
   selectedColor: '#FFFFFF',
   overlayDraftText: '暖陽日常',
   overlayDraftSize: 56,
@@ -580,6 +613,10 @@ function isOverlayActive() {
   return state.activeTool === 'overlay' || (state.mode === 'easy' && state.easyTab === 'sticker');
 }
 
+function isDrawBrushActive() {
+  return state.activeTool === 'draw' || (state.mode === 'easy' && state.easyTab === 'draw');
+}
+
 function applyMode(mode, { persist = true, silent = false } = {}) {
   if (mode !== 'easy' && mode !== 'pro') mode = 'pro';
   state.mode = mode;
@@ -668,6 +705,11 @@ function mergeParamsWithDefaults(saved) {
     },
     crop: { ...def.crop, ...(saved.crop || {}) },
     overlay: { ...def.overlay, ...(saved.overlay || {}) },
+    draw: {
+      ...def.draw,
+      ...(saved.draw || {}),
+      strokes: Array.isArray(saved.draw?.strokes) ? saved.draw.strokes : []
+    },
     mosaic: { ...def.mosaic, ...(saved.mosaic || {}) },
     social: { ...def.social, ...(saved.social || {}) },
     spots: Array.isArray(saved.spots) ? saved.spots : []
@@ -1286,7 +1328,7 @@ function applyViewportTransform() {
   canvas.style.transform = '';
   frame.style.transform = `translate(${state.panX}px, ${state.panY}px) scale(${state.zoom})`;
 
-  const isDrawTool = state.activeTool === 'mosaic' || (state.activeTool === 'beauty' && state.params.beauty.manualSpot);
+  const isDrawTool = isDrawBrushActive() || state.activeTool === 'mosaic' || (state.activeTool === 'beauty' && state.params.beauty.manualSpot);
   const isOverlayTool = isOverlayActive() && state.params.overlay.items.length > 0;
   const showGrab = state.spaceHeld || (state.zoom > 1 && !isDrawTool && !isOverlayTool);
 
@@ -1378,6 +1420,167 @@ function drawRoundedRectPath(ctx, x, y, w, h, r) {
   ctx.arcTo(x, y + h, x, y, rad);
   ctx.arcTo(x, y, x + w, y, rad);
   ctx.closePath();
+}
+
+function renderDrawLayer(targetCtx, outW, outH, strokes) {
+  if (!strokes || strokes.length === 0) return;
+  const layer = document.createElement('canvas');
+  layer.width = outW;
+  layer.height = outH;
+  const lctx = layer.getContext('2d');
+  const scale = Math.max(0.25, Math.min(outW, outH) / 900);
+
+  strokes.forEach((stroke) => {
+    const pts = stroke.points;
+    if (!pts || pts.length === 0) return;
+    const brush = stroke.brush || 'pen';
+    const baseSize = Math.max(2, (stroke.size || 12) * scale);
+    const baseAlpha = Math.max(0.08, Math.min(1, (stroke.opacity ?? 100) / 100));
+    const color = stroke.color || '#FF4D6D';
+
+    lctx.save();
+    lctx.lineCap = 'round';
+    lctx.lineJoin = 'round';
+
+    if (brush === 'eraser') {
+      lctx.globalCompositeOperation = 'destination-out';
+      lctx.globalAlpha = 1;
+      lctx.strokeStyle = 'rgba(0,0,0,1)';
+      lctx.fillStyle = 'rgba(0,0,0,1)';
+      lctx.lineWidth = baseSize * 1.4;
+    } else if (brush === 'highlighter') {
+      lctx.globalCompositeOperation = 'source-over';
+      lctx.globalAlpha = baseAlpha * 0.45;
+      lctx.strokeStyle = color;
+      lctx.fillStyle = color;
+      lctx.lineWidth = baseSize * 1.9;
+    } else if (brush === 'glow') {
+      lctx.globalCompositeOperation = 'source-over';
+      lctx.globalAlpha = baseAlpha;
+      lctx.strokeStyle = '#FFFFFF';
+      lctx.fillStyle = '#FFFFFF';
+      lctx.lineWidth = Math.max(2, baseSize * 0.55);
+      lctx.shadowColor = color;
+      lctx.shadowBlur = baseSize * 1.8;
+    } else {
+      lctx.globalCompositeOperation = 'source-over';
+      lctx.globalAlpha = baseAlpha;
+      lctx.strokeStyle = color;
+      lctx.fillStyle = color;
+      lctx.lineWidth = baseSize;
+    }
+
+    if (brush === 'rainbow') {
+      lctx.globalCompositeOperation = 'source-over';
+      lctx.globalAlpha = baseAlpha;
+      lctx.lineWidth = baseSize;
+      let hue = 0;
+      if (pts.length === 1) {
+        lctx.fillStyle = `hsl(${hue}, 95%, 58%)`;
+        lctx.beginPath();
+        lctx.arc(pts[0][0] * outW, pts[0][1] * outH, baseSize / 2, 0, Math.PI * 2);
+        lctx.fill();
+      } else {
+        for (let i = 1; i < pts.length; i += 1) {
+          const x0 = pts[i - 1][0] * outW;
+          const y0 = pts[i - 1][1] * outH;
+          const x1 = pts[i][0] * outW;
+          const y1 = pts[i][1] * outH;
+          hue = (hue + 9) % 360;
+          lctx.strokeStyle = `hsl(${hue}, 95%, 58%)`;
+          lctx.beginPath();
+          lctx.moveTo(x0, y0);
+          lctx.lineTo(x1, y1);
+          lctx.stroke();
+        }
+      }
+      lctx.restore();
+      return;
+    }
+
+    if (pts.length === 1) {
+      const r = lctx.lineWidth / 2;
+      lctx.beginPath();
+      lctx.arc(pts[0][0] * outW, pts[0][1] * outH, r, 0, Math.PI * 2);
+      lctx.fill();
+    } else {
+      lctx.beginPath();
+      lctx.moveTo(pts[0][0] * outW, pts[0][1] * outH);
+      for (let i = 1; i < pts.length - 1; i += 1) {
+        const mx = ((pts[i][0] + pts[i + 1][0]) / 2) * outW;
+        const my = ((pts[i][1] + pts[i + 1][1]) / 2) * outH;
+        lctx.quadraticCurveTo(pts[i][0] * outW, pts[i][1] * outH, mx, my);
+      }
+      const last = pts[pts.length - 1];
+      lctx.lineTo(last[0] * outW, last[1] * outH);
+      lctx.stroke();
+    }
+    lctx.restore();
+  });
+
+  targetCtx.save();
+  targetCtx.drawImage(layer, 0, 0);
+  targetCtx.restore();
+}
+
+function buildDrawControlsHtml(d) {
+  const activeBrush = d.brush || 'pen';
+  const activeColor = (d.color || '#FF4D6D').toUpperCase();
+  const isRainbow = activeBrush === 'rainbow';
+  const isEraser = activeBrush === 'eraser';
+  const strokeCount = (d.strokes || []).length;
+
+  return `
+    <div class="control-group">
+      <p class="helper-text">直接用手指或滑鼠在照片上畫畫吧！橡皮擦只會擦掉塗鴉，不會弄壞照片。</p>
+      <span class="section-label">選擇畫筆</span>
+      <div class="draw-brush-grid">
+        ${DRAW_BRUSHES.map((b) => `
+          <button type="button" class="chip-btn draw-brush-btn ${activeBrush === b.id ? 'active' : ''}" data-draw-brush="${b.id}" aria-pressed="${activeBrush === b.id}">
+            <span class="material-symbols-outlined" aria-hidden="true">${b.icon}</span>
+            <span>${b.name}</span>
+          </button>
+        `).join('')}
+      </div>
+    </div>
+
+    ${!isEraser ? `
+    <div class="control-group ${isRainbow ? 'is-muted' : ''}">
+      <div class="slider-head">
+        <span class="section-label" style="margin:0;">顏色盤</span>
+        ${isRainbow ? '<span class="accent-text" style="font-size:12px;">彩虹筆自動變色</span>' : ''}
+      </div>
+      <div class="draw-color-grid">
+        ${DRAW_COLORS.map((c) => `
+          <button type="button" class="draw-swatch ${activeColor === c.hex.toUpperCase() && !isRainbow ? 'active' : ''}" data-draw-color="${c.hex}" title="${c.name}" aria-label="${c.name}" style="background:${c.hex};"></button>
+        `).join('')}
+        <label class="draw-swatch draw-swatch-custom" title="自選顏色" aria-label="自選顏色">
+          <input type="color" id="draw-custom-color" value="${activeColor}">
+          <span class="material-symbols-outlined" aria-hidden="true">colorize</span>
+        </label>
+      </div>
+    </div>
+    ` : ''}
+
+    <div class="control-group">
+      ${sliderHtml({ key: 'draw.size', label: isEraser ? '橡皮擦大小' : '筆刷粗細', min: 4, max: 64, value: d.size, unit: 'px' })}
+      ${!isEraser ? sliderHtml({ key: 'draw.opacity', label: '不透明度', min: 20, max: 100, value: d.opacity ?? 100, unit: '%' }) : ''}
+    </div>
+
+    <div class="control-group">
+      <div class="draw-action-row">
+        <button type="button" class="btn btn-secondary btn-block" id="undo-draw-btn" ${strokeCount === 0 ? 'disabled' : ''}>
+          <span class="material-symbols-outlined" aria-hidden="true">undo</span>
+          <span>復原一筆</span>
+        </button>
+        <button type="button" class="btn btn-secondary btn-block" id="clear-draw-btn" ${strokeCount === 0 ? 'disabled' : ''}>
+          <span class="material-symbols-outlined" aria-hidden="true">delete_sweep</span>
+          <span>清空塗鴉</span>
+        </button>
+      </div>
+      ${strokeCount > 0 ? `<p class="helper-text" style="text-align:center;">目前已有 ${strokeCount} 筆塗鴉</p>` : ''}
+    </div>
+  `;
 }
 
 function renderCanvas() {
@@ -1774,6 +1977,11 @@ function renderCanvas() {
     ctx.restore();
   });
 
+  // Freehand Brush / Doodle Layer (isolated offscreen canvas so eraser never touches photo)
+  if (state.params.draw && state.params.draw.strokes.length > 0) {
+    renderDrawLayer(ctx, outW, outH, state.params.draw.strokes);
+  }
+
   // Optional EXIF photography museum frame (final composite step)
   const frameStyle = state.params.social?.frameStyle || 'none';
   if (frameStyle !== 'none' && !state.comparing) {
@@ -1885,6 +2093,7 @@ function renderEasyInspector() {
     { id: 'filter', name: '風格濾鏡' },
     { id: 'frame', name: '景深相框' },
     { id: 'sticker', name: '貼紙文字' },
+    { id: 'draw', name: '塗鴉畫筆' },
     { id: 'crop', name: '裁切匯出' }
   ];
 
@@ -2035,6 +2244,8 @@ function renderEasyInspector() {
         </div>
       ` : ''}
     `;
+  } else if (tab === 'draw') {
+    content = buildDrawControlsHtml(p.draw);
   } else {
     const ratios = ['free', '1:1', '4:5', '9:16', '16:9'];
     content = `
@@ -2102,6 +2313,7 @@ function bindEasyInspectorEvents(body) {
       state.easyTab = btn.dataset.easyTab;
       renderInspector();
       renderCanvas();
+      applyViewportTransform();
     });
   });
 
@@ -2776,6 +2988,8 @@ function renderInspector() {
         </div>
       </div>
     `;
+  } else if (state.activeTool === 'draw') {
+    body.innerHTML = buildDrawControlsHtml(p.draw);
   } else if (state.activeTool === 'mosaic') {
     body.innerHTML = `
       <div class="control-group">
@@ -2955,7 +3169,9 @@ function bindInspectorEvents() {
   body.querySelectorAll('[data-slider]').forEach((input) => {
     const key = input.dataset.slider;
     const valEl = body.querySelector(`[data-val-for="${key}"]`);
-    const unit = key.startsWith('mosaic.') ? 'px' : ((key === 'filter.intensity' || key === 'beauty.texturePreserve') ? '%' : '');
+    const unit = (key.startsWith('mosaic.') || key === 'draw.size')
+      ? 'px'
+      : ((key === 'filter.intensity' || key === 'beauty.texturePreserve' || key === 'draw.opacity') ? '%' : '');
     input.addEventListener('input', () => {
       const v = Number(input.value);
       setParamByPath(key, v);
@@ -3596,6 +3812,61 @@ function bindInspectorEvents() {
     });
   });
 
+  // Brush / Doodle controls
+  body.querySelectorAll('[data-draw-brush]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.params.draw.brush = btn.dataset.drawBrush;
+      renderInspector();
+    });
+  });
+
+  body.querySelectorAll('[data-draw-color]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.params.draw.color = btn.dataset.drawColor;
+      if (state.params.draw.brush === 'rainbow' || state.params.draw.brush === 'eraser') {
+        state.params.draw.brush = 'pen';
+      }
+      renderInspector();
+    });
+  });
+
+  const drawCustomColor = body.querySelector('#draw-custom-color');
+  if (drawCustomColor) {
+    drawCustomColor.addEventListener('input', () => {
+      state.params.draw.color = drawCustomColor.value;
+      if (state.params.draw.brush === 'rainbow' || state.params.draw.brush === 'eraser') {
+        state.params.draw.brush = 'pen';
+      }
+      body.querySelectorAll('[data-draw-color]').forEach((b) => b.classList.remove('active'));
+    });
+    drawCustomColor.addEventListener('change', () => {
+      renderInspector();
+    });
+  }
+
+  const undoDrawBtn = body.querySelector('#undo-draw-btn');
+  if (undoDrawBtn) {
+    undoDrawBtn.addEventListener('click', () => {
+      if (state.params.draw.strokes.length === 0) return;
+      state.params.draw.strokes.pop();
+      pushHistory();
+      renderInspector();
+      renderCanvas();
+      showToast('已復原上一筆');
+    });
+  }
+
+  const clearDrawBtn = body.querySelector('#clear-draw-btn');
+  if (clearDrawBtn) {
+    clearDrawBtn.addEventListener('click', () => {
+      state.params.draw.strokes = [];
+      pushHistory();
+      renderInspector();
+      renderCanvas();
+      showToast('已清空所有塗鴉');
+    });
+  }
+
   // Mosaic clear
   const clearMosaicBtn = body.querySelector('#clear-mosaic-btn');
   if (clearMosaicBtn) {
@@ -4074,6 +4345,7 @@ function bindCanvasPointerEvents() {
       state.isPanning = false;
       state.draggingOverlayId = null;
       state.isPaintingMosaic = false;
+      state.isPaintingDraw = false;
       return;
     }
 
@@ -4125,6 +4397,21 @@ function bindCanvasPointerEvents() {
       renderInspector();
       renderCanvas();
       showToast(state.spotMode === 'color' ? '已用建議膚色柔化修補' : '已智慧取樣周圍膚色修補');
+      return;
+    }
+
+    if (isDrawBrushActive()) {
+      state.isPaintingDraw = true;
+      state.activeDrawStroke = {
+        brush: state.params.draw.brush || 'pen',
+        color: state.params.draw.color || '#FF4D6D',
+        size: state.params.draw.size || 12,
+        opacity: state.params.draw.opacity ?? 100,
+        points: [[pt.x, pt.y]]
+      };
+      state.params.draw.strokes.push(state.activeDrawStroke);
+      canvas.setPointerCapture(e.pointerId);
+      renderCanvas();
       return;
     }
 
@@ -4245,10 +4532,17 @@ function bindCanvasPointerEvents() {
       applyViewportTransform();
       return;
     }
-    if (!state.isPaintingMosaic && !state.draggingOverlayId) return;
+    if (!state.isPaintingMosaic && !state.isPaintingDraw && !state.draggingOverlayId) return;
     const pt = getNormalizedCanvasPoint(e);
 
-    if (state.isPaintingMosaic && state.activeMosaicStroke) {
+    if (state.isPaintingDraw && state.activeDrawStroke) {
+      const pts = state.activeDrawStroke.points;
+      const prev = pts[pts.length - 1];
+      if (!prev || Math.hypot(pt.x - prev[0], pt.y - prev[1]) >= 0.0022) {
+        pts.push([pt.x, pt.y]);
+        renderCanvas();
+      }
+    } else if (state.isPaintingMosaic && state.activeMosaicStroke) {
       state.activeMosaicStroke.points.push([pt.x, pt.y]);
       renderCanvas();
     } else if (state.draggingOverlayId) {
@@ -4310,6 +4604,12 @@ function bindCanvasPointerEvents() {
       pushHistory();
       renderInspector();
     }
+    if (state.isPaintingDraw) {
+      state.isPaintingDraw = false;
+      state.activeDrawStroke = null;
+      pushHistory();
+      renderInspector();
+    }
     if (state.draggingOverlayId) {
       state.draggingOverlayId = null;
       state.overlayDragMode = null;
@@ -4355,6 +4655,8 @@ function resetCurrentTool() {
     } else if (t === 'sticker') {
       state.params.overlay = def.overlay;
       state.selectedOverlayId = null;
+    } else if (t === 'draw') {
+      state.params.draw = def.draw;
     } else if (t === 'crop') {
       state.params.crop = def.crop;
     }
@@ -4381,6 +4683,8 @@ function resetCurrentTool() {
     state.params.crop = def.crop;
   } else if (tool === 'overlay') {
     state.params.overlay = def.overlay;
+  } else if (tool === 'draw') {
+    state.params.draw = def.draw;
   } else if (tool === 'mosaic') {
     state.params.mosaic = def.mosaic;
   } else if (tool === 'social') {
