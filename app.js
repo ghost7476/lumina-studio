@@ -525,7 +525,7 @@ function cacheDom() {
   const ids = [
     'brand-menu-btn', 'brand-popover', 'mobile-pwa-btn', 'mobile-pwa-text',
     'image-file-input', 'pwa-status-btn', 'pwa-status-text',
-    'undo-btn', 'redo-btn', 'auto-enhance-btn', 'compare-btn', 'inspector-toggle-btn',
+    'undo-btn', 'redo-btn', 'auto-enhance-btn', 'compare-btn',
     'theme-btn', 'theme-popover', 'shortcuts-btn', 'export-btn',
     'tool-rail', 'canvas-stage', 'canvas-viewport', 'canvas-frame',
     'draft-banner', 'draft-restore-btn', 'draft-dismiss-btn', 'draft-banner-text',
@@ -534,7 +534,7 @@ function cacheDom() {
     'image-name', 'image-dims', 'stage-hint',
     'zoom-out-btn', 'zoom-in-btn', 'zoom-fit-btn', 'zoom-label',
     'inspector-panel', 'sheet-handle', 'inspector-icon', 'inspector-title',
-    'tool-reset-btn', 'panel-close-btn', 'inspector-body',
+    'tool-reset-btn', 'inspector-body',
     'footer-compare-btn', 'footer-reset-all-btn',
     'export-modal', 'export-close-btn', 'export-cancel-btn', 'export-copy-btn', 'export-confirm-btn',
     'export-filename', 'export-format', 'export-quality-field', 'export-quality',
@@ -595,9 +595,6 @@ function applyMode(mode, { persist = true, silent = false } = {}) {
   if (dom['inspector-panel']) {
     dom['inspector-panel'].classList.remove('collapsed', 'sheet-collapsed');
   }
-  if (dom['inspector-toggle-btn']) {
-    dom['inspector-toggle-btn'].setAttribute('aria-expanded', 'true');
-  }
   renderInspector();
   renderCanvas();
   if (!silent) {
@@ -605,19 +602,11 @@ function applyMode(mode, { persist = true, silent = false } = {}) {
   }
 }
 
-function applyLayout(layout) {
-  if (layout !== 'classic' && layout !== 'focus') layout = 'classic';
-  state.layout = layout;
-  document.documentElement.setAttribute('data-layout', layout);
-  localStorage.setItem('lumina-layout', layout);
-  document.querySelectorAll('[data-layout-btn]').forEach((btn) => {
-    const active = btn.dataset.layoutBtn === layout;
-    btn.classList.toggle('active', active);
-    btn.setAttribute('aria-pressed', String(active));
-  });
-  if (layout === 'classic') {
+function applyLayout() {
+  state.layout = 'classic';
+  document.documentElement.setAttribute('data-layout', 'classic');
+  if (dom['inspector-panel']) {
     dom['inspector-panel'].classList.remove('collapsed');
-    dom['inspector-toggle-btn'].setAttribute('aria-expanded', 'true');
   }
 }
 
@@ -1058,7 +1047,6 @@ function switchActiveTool(toolId) {
     b.querySelector('.material-symbols-outlined').classList.toggle('fill-icon', active);
   });
   dom['inspector-panel'].classList.remove('collapsed', 'sheet-collapsed');
-  dom['inspector-toggle-btn'].setAttribute('aria-expanded', 'true');
   renderInspector();
   renderCanvas();
 }
@@ -4590,7 +4578,6 @@ function bindGlobalEvents() {
         b.querySelector('.material-symbols-outlined').classList.toggle('fill-icon', active);
       });
       dom['inspector-panel'].classList.remove('collapsed', 'sheet-collapsed');
-      dom['inspector-toggle-btn'].setAttribute('aria-expanded', 'true');
       renderInspector();
       renderCanvas();
     });
@@ -4601,24 +4588,6 @@ function bindGlobalEvents() {
     btn.addEventListener('click', () => {
       applyMode(btn.dataset.modeBtn);
     });
-  });
-
-  // Layout mode switcher
-  document.querySelectorAll('[data-layout-btn]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      applyLayout(btn.dataset.layoutBtn);
-      showToast(btn.dataset.layoutBtn === 'classic' ? '已切換為經典版型' : '已切換為專注畫布');
-    });
-  });
-
-  // Focus mode inspector toggle
-  dom['inspector-toggle-btn'].addEventListener('click', () => {
-    const collapsed = dom['inspector-panel'].classList.toggle('collapsed');
-    dom['inspector-toggle-btn'].setAttribute('aria-expanded', String(!collapsed));
-  });
-  dom['panel-close-btn'].addEventListener('click', () => {
-    dom['inspector-panel'].classList.add('collapsed');
-    dom['inspector-toggle-btn'].setAttribute('aria-expanded', 'false');
   });
 
   // Mobile sheet swipe/drag handle (no tap-to-toggle; swipe up/down on handle or title bar)
@@ -4944,7 +4913,7 @@ function loadDemoPortrait() {
 function init() {
   cacheDom();
   applyTheme(state.theme);
-  applyLayout(state.layout);
+  applyLayout();
   applyMode(state.mode, { persist: false, silent: true });
   bindGlobalEvents();
   bindCanvasPointerEvents();
