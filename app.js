@@ -22,6 +22,21 @@ import {
   drawHistogramCanvas,
   applySeamlessSpotHealing
 } from './smart-engine.js';
+import {
+  parseExifFromBuffer,
+  renderExifFrame,
+  buildCurveLut256,
+  sampleMonotoneCurve,
+  isCurveIdentity,
+  CURVE_PRESETS,
+  applyPortraitBackgroundEffect,
+  loadCustomPresets,
+  saveCustomPreset,
+  deleteCustomPreset,
+  saveDraftToDB,
+  loadDraftFromDB,
+  clearDraftFromDB
+} from './studio-pro.js';
 
 const HSL_CHANNELS = [
   { name: '紅', hex: '#E04F5F' },
@@ -49,7 +64,7 @@ const TOOL_META = {
   overlay: { label: '文字/貼紙', icon: 'text_fields', badge: '拖曳文字或貼紙調整位置' },
   mosaic: { label: '馬賽克', icon: 'blur_on', badge: '在畫布塗抹馬賽克' },
   collage: { label: '拼圖', icon: 'dashboard', badge: '多圖拼圖模式' },
-  social: { label: '社群配圖', icon: 'aspect_ratio', badge: '社群比例預覽' },
+  social: { label: '配圖/相框', icon: 'aspect_ratio', badge: '社群比例與 EXIF 相框' },
   batch: { label: '批次處理', icon: 'dynamic_feed', badge: '批次壓縮與浮水印' }
 };
 
@@ -321,6 +336,22 @@ const SOCIAL_PRESETS = [
   { id: 'yt-thumb', name: 'YT 縮圖 16:9', ratio: 16 / 9 }
 ];
 
+const createDefaultCurves = () => ({
+  rgb: [[0, 0], [1, 1]],
+  r: [[0, 0], [1, 1]],
+  g: [[0, 0], [1, 1]],
+  b: [[0, 0], [1, 1]]
+});
+
+const createDefaultGrade = () => ({
+  shadowHue: 210,
+  shadowSat: 0,
+  midHue: 40,
+  midSat: 0,
+  highHue: 38,
+  highSat: 0
+});
+
 const DEFAULT_PARAMS = () => ({
   beauty: {
     smooth: 25,
@@ -343,7 +374,12 @@ const DEFAULT_PARAMS = () => ({
     slimNose: 0,
     autoBlemish: false,
     manualSpot: false,
-    protectBg: true
+    protectBg: true,
+    bokeh: 0,
+    bgExposure: 0,
+    bgSat: 0,
+    cutoutMode: 'original',
+    cutoutColor: '#FFFFFF'
   },
   filter: {
     id: 'none',
@@ -363,11 +399,17 @@ const DEFAULT_PARAMS = () => ({
     warmth: 0,
     tint: 0,
     vignette: 0,
-    hsl: createDefaultHsl()
+    grain: 0,
+    bloom: 0,
+    halation: 0,
+    hsl: createDefaultHsl(),
+    curves: createDefaultCurves(),
+    grade: createDefaultGrade()
   },
   crop: {
     ratio: 'free',
     rotate: 0,
+    straighten: 0,
     flipX: false
   },
   overlay: {
@@ -380,7 +422,11 @@ const DEFAULT_PARAMS = () => ({
   },
   social: {
     preset: 'none',
-    bgColor: '#FFF8F5'
+    bgColor: '#FFF8F5',
+    frameStyle: 'none',
+    frameCamera: '',
+    frameMeta: '',
+    frameDot: true
   },
   spots: []
 });
@@ -450,7 +496,23 @@ const state = {
   smartBannerDismissed: false,
   customLut: null,
   proceduralLuts: {},
-  userImportedCount: 0
+  userImportedCount: 0,
+  curveChannel: 'rgb',
+  customPresets: loadCustomPresets(),
+  copiedRecipe: null,
+  exif: null,
+  selectedOverlayId: null,
+  overlayDragMode: null, // 'move' | 'scale' | 'rotate'
+  overlayDragStart: null,
+  snapGuideX: false,
+  snapGuideY: false,
+  peekingOriginal: false,
+  overlayDraftStyle: 'plain', // 'plain' | 'pill' | 'outline'
+  overlayDraftFont: 'sans', // 'sans' | 'serif' | 'mono'
+  bgSegmenting: false,
+  pendingDraft: null,
+  draftSaveTimer: null,
+  batchPresetId: 'none'
 };
 
 // DOM references
@@ -461,8 +523,9 @@ function cacheDom() {
     'brand-menu-btn', 'brand-popover', 'mobile-pwa-btn', 'mobile-pwa-text',
     'image-file-input', 'pwa-status-btn', 'pwa-status-text',
     'undo-btn', 'redo-btn', 'auto-enhance-btn', 'compare-btn', 'inspector-toggle-btn',
-    'theme-btn', 'theme-popover', 'export-btn',
+    'theme-btn', 'theme-popover', 'shortcuts-btn', 'export-btn',
     'tool-rail', 'canvas-stage', 'canvas-viewport', 'canvas-frame',
+    'draft-banner', 'draft-restore-btn', 'draft-dismiss-btn', 'draft-banner-text',
     'smart-banner', 'smart-banner-apply', 'smart-banner-text', 'smart-banner-close',
     'editor-canvas', 'compare-badge', 'compare-divider', 'compare-handle', 'mode-badge', 'mode-badge-text', 'drop-overlay',
     'image-name', 'image-dims', 'stage-hint',
@@ -470,9 +533,11 @@ function cacheDom() {
     'inspector-panel', 'sheet-handle', 'inspector-icon', 'inspector-title',
     'tool-reset-btn', 'panel-close-btn', 'inspector-body',
     'footer-compare-btn', 'footer-reset-all-btn',
-    'export-modal', 'export-close-btn', 'export-cancel-btn', 'export-confirm-btn',
+    'export-modal', 'export-close-btn', 'export-cancel-btn', 'export-copy-btn', 'export-confirm-btn',
     'export-filename', 'export-format', 'export-quality-field', 'export-quality',
-    'export-quality-val', 'export-meta', 'toast'
+    'export-quality-val', 'export-meta',
+    'shortcuts-modal', 'shortcuts-close-btn', 'shortcuts-ok-btn',
+    'toast'
   ];
   ids.forEach((id) => {
     dom[id] = document.getElementById(id);
@@ -538,6 +603,55 @@ function pushHistory() {
   }
   state.historyIndex = state.history.length - 1;
   updateHistoryButtons();
+  scheduleDraftSave();
+}
+
+function scheduleDraftSave() {
+  if (!state.sourceCanvas) return;
+  if (state.userImportedCount === 0 && state.history.length < 2) return;
+  clearTimeout(state.draftSaveTimer);
+  state.draftSaveTimer = setTimeout(() => {
+    try {
+      const draft = {
+        imageName: state.imageName,
+        params: cloneParams(state.params),
+        exif: state.exif || null,
+        savedAt: Date.now(),
+        sourceDataUrl: state.userImportedCount > 0
+          ? state.sourceCanvas.toDataURL('image/jpeg', 0.84)
+          : null
+      };
+      saveDraftToDB(draft);
+    } catch {
+      // ignore draft serialization errors
+    }
+  }, 900);
+}
+
+function mergeParamsWithDefaults(saved) {
+  const def = DEFAULT_PARAMS();
+  if (!saved || typeof saved !== 'object') return def;
+  const merged = {
+    ...def,
+    ...saved,
+    beauty: { ...def.beauty, ...(saved.beauty || {}) },
+    filter: { ...def.filter, ...(saved.filter || {}) },
+    adjust: {
+      ...def.adjust,
+      ...(saved.adjust || {}),
+      hsl: Array.isArray(saved.adjust?.hsl) && saved.adjust.hsl.length === 8
+        ? saved.adjust.hsl
+        : def.adjust.hsl,
+      curves: saved.adjust?.curves ? { ...def.adjust.curves, ...saved.adjust.curves } : def.adjust.curves,
+      grade: saved.adjust?.grade ? { ...def.adjust.grade, ...saved.adjust.grade } : def.adjust.grade
+    },
+    crop: { ...def.crop, ...(saved.crop || {}) },
+    overlay: { ...def.overlay, ...(saved.overlay || {}) },
+    mosaic: { ...def.mosaic, ...(saved.mosaic || {}) },
+    social: { ...def.social, ...(saved.social || {}) },
+    spots: Array.isArray(saved.spots) ? saved.spots : []
+  };
+  return merged;
 }
 
 function updateHistoryButtons() {
@@ -767,6 +881,26 @@ function loadImageFile(file) {
     showToast('請選擇圖片檔案');
     return;
   }
+  // Parse JPEG EXIF asynchronously without blocking image display
+  state.exif = null;
+  if (file.arrayBuffer) {
+    file.arrayBuffer().then((buf) => {
+      const exif = parseExifFromBuffer(buf);
+      if (exif) {
+        state.exif = exif;
+        if (!state.params.social.frameCamera && exif.cameraLine) {
+          state.params.social.frameCamera = exif.cameraLine;
+        }
+        if (!state.params.social.frameMeta && exif.metaLine) {
+          state.params.social.frameMeta = exif.metaLine;
+        }
+        if (state.activeTool === 'social') {
+          renderInspector();
+          if (state.params.social.frameStyle !== 'none') renderCanvas();
+        }
+      }
+    }).catch(() => {});
+  }
   const reader = new FileReader();
   reader.onload = () => {
     const img = new Image();
@@ -794,8 +928,13 @@ function loadImageFile(file) {
       state.faceStatus = 'idle';
       state.showLandmarks = false;
       state.smartBannerDismissed = false;
-      state.imageName = file.name;
+      state.selectedOverlayId = null;
+      state.imageName = file.name || 'clipboard-image.png';
       state.params = DEFAULT_PARAMS();
+      if (state.exif) {
+        state.params.social.frameCamera = state.exif.cameraLine || '';
+        state.params.social.frameMeta = state.exif.metaLine || '';
+      }
       state.history = [];
       state.historyIndex = -1;
       state.zoom = 1;
@@ -805,7 +944,7 @@ function loadImageFile(file) {
       pushHistory();
       renderInspector();
       renderCanvas();
-      showToast(`已匯入：${file.name}`);
+      showToast(`已匯入：${state.imageName}`);
     };
     img.src = reader.result;
   };
@@ -1181,6 +1320,46 @@ function getStickerImage(src) {
   return img;
 }
 
+function getOverlayFontFamily(fontKey) {
+  if (fontKey === 'serif') return '"Noto Serif TC", Georgia, serif';
+  if (fontKey === 'mono') return '"Red Hat Mono", ui-monospace, monospace';
+  return '"Instrument Sans", "Noto Sans TC", sans-serif';
+}
+
+function getOverlayBounds(item, ctx) {
+  if (item.type === 'text') {
+    const fontFamily = getOverlayFontFamily(item.font);
+    ctx.save();
+    ctx.font = `700 ${item.size}px ${fontFamily}`;
+    const tw = Math.max(item.size, ctx.measureText(item.text || '').width);
+    ctx.restore();
+    const padX = item.style === 'pill' ? item.size * 0.42 : item.size * 0.14;
+    const padY = item.style === 'pill' ? item.size * 0.24 : item.size * 0.12;
+    return { halfW: tw / 2 + padX, halfH: item.size * 0.56 + padY };
+  }
+  if (item.type === 'image-sticker') {
+    const img = getStickerImage(item.src);
+    const aspect = (img && img.complete && img.naturalWidth > 0)
+      ? img.naturalWidth / img.naturalHeight
+      : 1;
+    const w = aspect >= 1 ? item.size : item.size * aspect;
+    const h = aspect >= 1 ? item.size / aspect : item.size;
+    return { halfW: w / 2, halfH: h / 2 };
+  }
+  return { halfW: item.size * 0.55, halfH: item.size * 0.55 };
+}
+
+function drawRoundedRectPath(ctx, x, y, w, h, r) {
+  const rad = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + rad, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rad);
+  ctx.arcTo(x + w, y + h, x, y + h, rad);
+  ctx.arcTo(x, y + h, x, y, rad);
+  ctx.arcTo(x, y, x + w, y, rad);
+  ctx.closePath();
+}
+
 function renderCanvas() {
   const canvas = dom['editor-canvas'];
   const ctx = canvas.getContext('2d');
@@ -1194,7 +1373,7 @@ function renderCanvas() {
   const src = state.sourceCanvas;
   if (!src) return;
 
-  const { rotate, flipX, ratio } = state.params.crop;
+  const { rotate, straighten = 0, flipX, ratio } = state.params.crop;
   const baseDim = getTransformedDimensions(src.width, src.height, rotate);
 
   // Determine cropped region
@@ -1209,14 +1388,21 @@ function renderCanvas() {
     }
   }
 
-  // Build rotated/flipped base image
+  // Build rotated / straightened / flipped base image with automatic zoom-to-fill when straightened
   const work = document.createElement('canvas');
   work.width = cropW;
   work.height = cropH;
   const wctx = work.getContext('2d');
   wctx.save();
   wctx.translate(cropW / 2, cropH / 2);
-  wctx.rotate((rotate * Math.PI) / 180);
+  const totalRad = ((rotate + straighten) * Math.PI) / 180;
+  wctx.rotate(totalRad);
+  if (Math.abs(straighten) > 0.05) {
+    const absRad = (Math.abs(straighten) * Math.PI) / 180;
+    const aspect = Math.max(baseDim.w / baseDim.h, baseDim.h / baseDim.w);
+    const fillScale = Math.cos(absRad) + Math.sin(absRad) * aspect;
+    wctx.scale(fillScale, fillScale);
+  }
   if (flipX) wctx.scale(-1, 1);
   wctx.drawImage(src, -src.width / 2, -src.height / 2);
   wctx.restore();
@@ -1273,8 +1459,21 @@ function renderCanvas() {
     ctx.fillRect(0, 0, outW, outH);
   }
 
+  // Hold-to-peek original (`\` key)
+  if (state.peekingOriginal && !state.exporting) {
+    ctx.drawImage(work, drawX, drawY, drawW, drawH);
+    dom['mode-badge-text'].textContent = '按住檢視原圖';
+    dom['compare-badge'].hidden = true;
+    dom['compare-divider'].hidden = true;
+    applyViewportTransform();
+    updateCanvasMeta();
+    return;
+  } else if (dom['mode-badge-text']) {
+    dom['mode-badge-text'].textContent = TOOL_META[state.activeTool].badge;
+  }
+
   // Trigger async MediaPipe face detection when source or crop/orientation changes
-  const faceKey = `${state.sourceVersion}|${ratio}|${rotate}|${flipX}`;
+  const faceKey = `${state.sourceVersion}|${ratio}|${rotate}|${flipX}|${Math.round(straighten)}`;
   if (!state.exporting && faceKey !== state.faceCacheKey) {
     runFaceDetection(work, faceKey);
   }
@@ -1282,13 +1481,17 @@ function renderCanvas() {
   const hasFaces = state.detectedFaces.length > 0;
   const drawRect = { x: drawX, y: drawY, w: drawW, h: drawH };
 
-  // Unified WebGL tonal pipeline (WB, Exposure, Highlights/Shadows, Dehaze, Clarity, Vibrance, HSL, 3D LUT, Vignette)
+  // Unified WebGL tonal pipeline (WB, Exposure, Highlights/Shadows, Curves, Dehaze, Clarity, Vibrance, HSL, 3-Way Grade, 3D LUT, Bloom, Halation, Grain, Vignette)
   const activeLut = getActiveLutObject();
   const filterStrength = (state.params.filter.id === 'none' && !activeLut) ? 1 : state.params.filter.intensity / 100;
+  const curveLutData = !isCurveIdentity(state.params.adjust.curves)
+    ? buildCurveLut256(state.params.adjust.curves)
+    : null;
   const glGraded = renderColorPipelineWebGL(work, {
     adjust: state.params.adjust,
     lut: activeLut,
-    lutStrength: filterStrength
+    lutStrength: filterStrength,
+    curveLutData
   });
   const gradedSource = glGraded || work;
 
@@ -1364,6 +1567,25 @@ function renderCanvas() {
     }
   }
 
+  // Portrait depth bokeh & one-click cutout background replacement
+  const hasBgEffect = (b.bokeh || 0) > 0
+    || (b.bgExposure || 0) !== 0
+    || (b.bgSat || 0) !== 0
+    || (b.cutoutMode && b.cutoutMode !== 'original');
+  if (hasBgEffect && state.personMaskCanvas) {
+    const bgResult = applyPortraitBackgroundEffect(canvas, state.personMaskCanvas, {
+      bokeh: b.bokeh || 0,
+      bgExposure: b.bgExposure || 0,
+      bgSat: b.bgSat || 0,
+      cutoutMode: b.cutoutMode || 'original',
+      customColor: b.cutoutColor || '#FFFFFF'
+    });
+    if (bgResult !== canvas) {
+      ctx.clearRect(0, 0, outW, outH);
+      ctx.drawImage(bgResult, 0, 0);
+    }
+  }
+
   // Manual spot healing — frequency-aware seamless texture cloning
   if (state.params.spots.length > 0) {
     state.params.spots.forEach((spot) => {
@@ -1417,38 +1639,134 @@ function renderCanvas() {
     ctx.fillRect(0, 0, outW, outH);
   }
 
-  // Text & Sticker Overlays
+  // Snap center guide lines during overlay drag
+  if (state.activeTool === 'overlay' && !state.exporting && (state.snapGuideX || state.snapGuideY)) {
+    ctx.save();
+    ctx.strokeStyle = 'rgba(200, 78, 63, 0.85)';
+    ctx.lineWidth = Math.max(1.5, outW * 0.002);
+    ctx.setLineDash([8, 6]);
+    if (state.snapGuideX) {
+      ctx.beginPath();
+      ctx.moveTo(outW / 2, 0);
+      ctx.lineTo(outW / 2, outH);
+      ctx.stroke();
+    }
+    if (state.snapGuideY) {
+      ctx.beginPath();
+      ctx.moveTo(0, outH / 2);
+      ctx.lineTo(outW, outH / 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // Text & Sticker Overlays (with rotation, opacity, pill/outline styles & live handles)
   state.params.overlay.items.forEach((item) => {
     const ox = item.x * outW;
     const oy = item.y * outH;
+    const rotRad = ((item.rotation || 0) * Math.PI) / 180;
+    const alpha = item.opacity ?? 1;
+    const bounds = getOverlayBounds(item, ctx);
+
     ctx.save();
+    ctx.translate(ox, oy);
+    ctx.rotate(rotRad);
+    ctx.globalAlpha = Math.max(0.05, Math.min(1, alpha));
+
     if (item.type === 'text') {
+      const fontFamily = getOverlayFontFamily(item.font);
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.font = `700 ${item.size}px "Instrument Sans", "Noto Sans TC", sans-serif`;
-      ctx.shadowColor = 'rgba(0,0,0,0.28)';
-      ctx.shadowBlur = 10;
-      ctx.fillStyle = item.color;
-      ctx.fillText(item.text, ox, oy);
+      ctx.font = `700 ${item.size}px ${fontFamily}`;
+
+      if (item.style === 'pill') {
+        const isLightText = (item.color || '#FFFFFF').toUpperCase() === '#FFFFFF';
+        ctx.fillStyle = isLightText ? 'rgba(30,24,20,0.72)' : 'rgba(255,250,245,0.88)';
+        drawRoundedRectPath(ctx, -bounds.halfW, -bounds.halfH, bounds.halfW * 2, bounds.halfH * 2, Math.min(bounds.halfH, 999));
+        ctx.fill();
+        ctx.fillStyle = item.color;
+        ctx.fillText(item.text, 0, 1);
+      } else if (item.style === 'outline') {
+        ctx.lineJoin = 'round';
+        ctx.lineWidth = Math.max(3, item.size * 0.14);
+        ctx.strokeStyle = (item.color || '#FFFFFF').toUpperCase() === '#3E3023' ? '#FFFFFF' : 'rgba(28,22,18,0.86)';
+        ctx.strokeText(item.text, 0, 0);
+        ctx.fillStyle = item.color;
+        ctx.fillText(item.text, 0, 0);
+      } else {
+        ctx.shadowColor = 'rgba(0,0,0,0.28)';
+        ctx.shadowBlur = 10;
+        ctx.fillStyle = item.color;
+        ctx.fillText(item.text, 0, 0);
+      }
     } else if (item.type === 'image-sticker') {
       const img = getStickerImage(item.src);
       if (img && img.complete && img.naturalWidth > 0) {
-        const aspect = img.naturalWidth / img.naturalHeight;
-        const drawW = aspect >= 1 ? item.size : item.size * aspect;
-        const drawH = aspect >= 1 ? item.size / aspect : item.size;
         ctx.shadowColor = 'rgba(28,20,16,0.18)';
         ctx.shadowBlur = 10;
         ctx.shadowOffsetY = 3;
-        ctx.drawImage(img, ox - drawW / 2, oy - drawH / 2, drawW, drawH);
+        ctx.drawImage(img, -bounds.halfW, -bounds.halfH, bounds.halfW * 2, bounds.halfH * 2);
       }
     } else {
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.font = `${item.size}px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif`;
-      ctx.fillText(item.text, ox, oy);
+      ctx.fillText(item.text, 0, 0);
+    }
+
+    // Selection bounding box + scale & rotate handles
+    if (state.activeTool === 'overlay' && !state.exporting && state.selectedOverlayId === item.id) {
+      ctx.globalAlpha = 1;
+      ctx.shadowColor = 'transparent';
+      ctx.shadowBlur = 0;
+      const bw = bounds.halfW + 6;
+      const bh = bounds.halfH + 6;
+      const handleR = Math.max(9, Math.round(Math.min(outW, outH) * 0.014));
+      const rotStem = Math.max(26, Math.round(Math.min(outW, outH) * 0.042));
+
+      ctx.strokeStyle = '#8C4E3F';
+      ctx.lineWidth = Math.max(2, outW * 0.0025);
+      ctx.strokeRect(-bw, -bh, bw * 2, bh * 2);
+
+      // Rotate stem & knob (top center)
+      ctx.beginPath();
+      ctx.moveTo(0, -bh);
+      ctx.lineTo(0, -bh - rotStem);
+      ctx.stroke();
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.arc(0, -bh - rotStem, handleR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Scale knob (bottom right)
+      ctx.fillStyle = '#8C4E3F';
+      ctx.beginPath();
+      ctx.arc(bw, bh, handleR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = Math.max(1.5, outW * 0.002);
+      ctx.stroke();
     }
     ctx.restore();
   });
+
+  // Optional EXIF photography museum frame (final composite step)
+  const frameStyle = state.params.social?.frameStyle || 'none';
+  if (frameStyle !== 'none' && !state.comparing) {
+    const framed = renderExifFrame(canvas, {
+      style: frameStyle,
+      cameraText: state.params.social.frameCamera,
+      metaText: state.params.social.frameMeta,
+      showDot: state.params.social.frameDot !== false
+    }, state.exif);
+    if (framed !== canvas) {
+      canvas.width = framed.width;
+      canvas.height = framed.height;
+      canvas.getContext('2d').drawImage(framed, 0, 0);
+    }
+  }
 
   // Optional facial landmarks contour preview (never baked into exports)
   if (hasFaces && state.showLandmarks && state.activeTool === 'beauty' && !state.exporting) {
@@ -1543,7 +1861,18 @@ function renderInspector() {
       faceIcon = 'cloud_off';
     }
     const landmarkDisabled = state.detectedFaces.length === 0;
-    const isSkinTab = state.beautyTab !== 'reshape';
+    const beautyTab = state.beautyTab || 'skin';
+    const isSkinTab = beautyTab === 'skin';
+    const isReshapeTab = beautyTab === 'reshape';
+    const isBgTab = beautyTab === 'bg';
+    const cutoutModes = [
+      { id: 'original', name: '保留原景' },
+      { id: 'transparent', name: '透明去背' },
+      { id: 'white', name: '證件白底' },
+      { id: 'blue', name: '證件藍底' },
+      { id: 'cream', name: '奶油暖底' },
+      { id: 'gradient', name: '棚拍漸層' }
+    ];
     body.innerHTML = `
       <div class="control-group">
         <div class="list-item">
@@ -1579,11 +1908,46 @@ function renderInspector() {
           `).join('')}
         </div>
         <div class="filter-cat-bar" role="tablist" aria-label="美顏分類">
-          <button type="button" role="tab" aria-selected="${isSkinTab}" class="filter-cat-pill ${isSkinTab ? 'active' : ''}" data-beauty-tab="skin">膚質與光影</button>
-          <button type="button" role="tab" aria-selected="${!isSkinTab}" class="filter-cat-pill ${!isSkinTab ? 'active' : ''}" data-beauty-tab="reshape">五官與氣色</button>
+          <button type="button" role="tab" aria-selected="${isSkinTab}" class="filter-cat-pill ${isSkinTab ? 'active' : ''}" data-beauty-tab="skin">膚質光影</button>
+          <button type="button" role="tab" aria-selected="${isReshapeTab}" class="filter-cat-pill ${isReshapeTab ? 'active' : ''}" data-beauty-tab="reshape">五官氣色</button>
+          <button type="button" role="tab" aria-selected="${isBgTab}" class="filter-cat-pill ${isBgTab ? 'active' : ''}" data-beauty-tab="bg">背景景深</button>
         </div>
       </div>
-      ${isSkinTab ? `
+      ${isBgTab ? `
+        <div class="control-group">
+          <div class="list-item">
+            <span class="toggle-card-title">
+              <span class="material-symbols-outlined ${state.personMaskCanvas ? 'accent-icon' : 'muted-icon'}" aria-hidden="true">${state.personMaskCanvas ? 'verified' : 'person_search'}</span>
+              <span class="helper-text">${state.bgSegmenting ? '正在分析人物輪廓...' : (state.personMaskCanvas ? '人物輪廓已就緒 · 可自由調整散景與底色' : '尚未建立人物遮罩（調整時會自動偵測）')}</span>
+            </span>
+          </div>
+          <button type="button" class="btn btn-secondary btn-block" id="detect-person-btn" ${state.bgSegmenting ? 'disabled' : ''}>
+            <span class="material-symbols-outlined" aria-hidden="true">person_check</span>
+            <span>${state.bgSegmenting ? '分析中...' : (state.personMaskCanvas ? '重新偵測人物輪廓' : '偵測人物輪廓')}</span>
+          </button>
+        </div>
+        <div class="control-group">
+          <span class="section-label">單眼級背景景深（Bokeh）</span>
+          ${sliderHtml({ key: 'beauty.bokeh', label: '背景虛化強度', min: 0, max: 100, value: p.beauty.bokeh || 0 })}
+          ${sliderHtml({ key: 'beauty.bgExposure', label: '背景明暗', min: -50, max: 50, value: p.beauty.bgExposure || 0 })}
+          ${sliderHtml({ key: 'beauty.bgSat', label: '背景飽和度', min: -100, max: 50, value: p.beauty.bgSat || 0 })}
+        </div>
+        <div class="control-group">
+          <span class="section-label">一鍵去背／證件照換底</span>
+          <div class="chip-grid chip-grid-3">
+            ${cutoutModes.map((m) => `
+              <button type="button" class="chip-btn ${(p.beauty.cutoutMode || 'original') === m.id ? 'active' : ''}" data-cutout-mode="${m.id}">
+                <span>${m.name}</span>
+              </button>
+            `).join('')}
+          </div>
+          <label class="field">
+            <span>自訂底色</span>
+            <input id="cutout-color-input" type="color" value="${p.beauty.cutoutColor || '#FFFFFF'}">
+          </label>
+          <p class="helper-text">選「透明去背」後，於匯出選擇 <strong>PNG</strong> 格式即可下載去背透明圖。</p>
+        </div>
+      ` : isSkinTab ? `
         <div class="control-group">
           ${sliderHtml({ key: 'beauty.faceLight', label: '人臉補光', value: p.beauty.faceLight })}
           ${sliderHtml({ key: 'beauty.smooth', label: '磨皮（保邊高低頻）', value: p.beauty.smooth })}
@@ -1709,10 +2073,17 @@ function renderInspector() {
       </div>
     `;
   } else if (state.activeTool === 'adjust') {
-    const isBasic = state.adjustTab !== 'hsl';
+    const tab = state.adjustTab || 'basic';
     const hi = state.activeHslIndex;
     const ch = p.adjust.hsl[hi] || { h: 0, s: 0, l: 0 };
     const chMeta = HSL_CHANNELS[hi];
+    const gr = p.adjust.grade || createDefaultGrade();
+    const curveCh = state.curveChannel || 'rgb';
+    const gradeMeta = [
+      { key: 'shadow', label: '陰影色偏', hueKey: 'shadowHue', satKey: 'shadowSat' },
+      { key: 'mid', label: '中間調色偏', hueKey: 'midHue', satKey: 'midSat' },
+      { key: 'high', label: '亮部色偏', hueKey: 'highHue', satKey: 'highSat' }
+    ];
     body.innerHTML = `
       <div class="control-group">
         <button type="button" class="btn btn-primary btn-block" id="panel-auto-enhance-btn">
@@ -1727,11 +2098,13 @@ function renderInspector() {
           <canvas id="live-histogram" class="histogram-canvas" width="260" height="54"></canvas>
         </div>
         <div class="filter-cat-bar" role="tablist" aria-label="調色分頁">
-          <button type="button" role="tab" aria-selected="${isBasic}" class="filter-cat-pill ${isBasic ? 'active' : ''}" data-adjust-tab="basic">基礎光影</button>
-          <button type="button" role="tab" aria-selected="${!isBasic}" class="filter-cat-pill ${!isBasic ? 'active' : ''}" data-adjust-tab="hsl">HSL 8色分色</button>
+          <button type="button" role="tab" aria-selected="${tab === 'basic'}" class="filter-cat-pill ${tab === 'basic' ? 'active' : ''}" data-adjust-tab="basic">基礎光影</button>
+          <button type="button" role="tab" aria-selected="${tab === 'curve'}" class="filter-cat-pill ${tab === 'curve' ? 'active' : ''}" data-adjust-tab="curve">曲線/分級</button>
+          <button type="button" role="tab" aria-selected="${tab === 'hsl'}" class="filter-cat-pill ${tab === 'hsl' ? 'active' : ''}" data-adjust-tab="hsl">HSL 分色</button>
+          <button type="button" role="tab" aria-selected="${tab === 'presets'}" class="filter-cat-pill ${tab === 'presets' ? 'active' : ''}" data-adjust-tab="presets">我的配方</button>
         </div>
       </div>
-      ${isBasic ? `
+      ${tab === 'basic' ? `
         <div class="control-group">
           ${sliderHtml({ key: 'adjust.exposure', label: '曝光', min: -50, max: 50, value: p.adjust.exposure })}
           ${sliderHtml({ key: 'adjust.highlights', label: '高光救回', min: -50, max: 50, value: p.adjust.highlights })}
@@ -1748,6 +2121,93 @@ function renderInspector() {
           ${sliderHtml({ key: 'adjust.vibrance', label: '自然鮮豔（護膚）', min: -50, max: 50, value: p.adjust.vibrance })}
           ${sliderHtml({ key: 'adjust.saturation', label: '飽和度', min: -50, max: 50, value: p.adjust.saturation })}
           ${sliderHtml({ key: 'adjust.vignette', label: '暗角', min: 0, max: 100, value: p.adjust.vignette })}
+        </div>
+        <div class="control-group">
+          <span class="section-label">底片質感（WebGL）</span>
+          ${sliderHtml({ key: 'adjust.grain', label: '35mm 底片顆粒', min: 0, max: 100, value: p.adjust.grain || 0 })}
+          ${sliderHtml({ key: 'adjust.bloom', label: '黑柔焦光暈 (Pro-Mist)', min: 0, max: 100, value: p.adjust.bloom || 0 })}
+          ${sliderHtml({ key: 'adjust.halation', label: '底片高光紅暈 (Halation)', min: 0, max: 100, value: p.adjust.halation || 0 })}
+        </div>
+      ` : tab === 'curve' ? `
+        <div class="control-group">
+          <span class="section-label">RGB 色調曲線</span>
+          <div class="filter-cat-bar" role="tablist" aria-label="曲線頻道">
+            ${[
+              { id: 'rgb', name: 'RGB 總覽' },
+              { id: 'r', name: '紅' },
+              { id: 'g', name: '綠' },
+              { id: 'b', name: '藍' }
+            ].map((c) => `
+              <button type="button" class="filter-cat-pill ${curveCh === c.id ? 'active' : ''}" data-curve-ch="${c.id}">${c.name}</button>
+            `).join('')}
+          </div>
+          <div class="curve-editor-wrap">
+            <canvas id="tone-curve-canvas" class="tone-curve-canvas" width="248" height="248"></canvas>
+            <p class="helper-text">點擊空白處新增控制點 · 拖曳調整 · 雙擊中間點刪除</p>
+          </div>
+          <div class="chip-grid chip-grid-3">
+            ${Object.entries(CURVE_PRESETS).map(([id, pr]) => `
+              <button type="button" class="chip-btn" data-curve-preset="${id}"><span>${pr.name}</span></button>
+            `).join('')}
+          </div>
+        </div>
+        <div class="control-group">
+          <span class="section-label">三向色彩分級（陰影 / 中間調 / 亮部）</span>
+          ${gradeMeta.map((g) => `
+            <div class="grade-row">
+              <div class="grade-head">
+                <span><span class="grade-swatch" id="grade-swatch-${g.key}" style="background:hsl(${gr[g.hueKey]}, ${Math.max(20, gr[g.satKey])}%, 58%)"></span>${g.label}</span>
+                <span class="mono-text accent-text" id="grade-sat-val-${g.key}">${gr[g.satKey]}%</span>
+              </div>
+              <input class="hue-slider" type="range" min="0" max="360" value="${gr[g.hueKey]}" data-grade-hue="${g.key}" aria-label="${g.label}色相">
+              <input type="range" min="0" max="100" value="${gr[g.satKey]}" data-grade-sat="${g.key}" aria-label="${g.label}濃度">
+            </div>
+          `).join('')}
+        </div>
+      ` : tab === 'presets' ? `
+        <div class="control-group">
+          <span class="section-label">儲存目前調色為配方</span>
+          <div class="preset-save-row">
+            <input id="preset-name-input" type="text" placeholder="例如：日系海邊清透" maxlength="32">
+            <button type="button" class="btn btn-primary btn-xs" id="save-preset-btn">儲存</button>
+          </div>
+          <div class="chip-grid">
+            <button type="button" class="chip-btn" id="copy-recipe-btn">
+              <span class="material-symbols-outlined" aria-hidden="true">content_copy</span>
+              <span>複製參數</span>
+            </button>
+            <button type="button" class="chip-btn" id="paste-recipe-btn" ${state.copiedRecipe ? '' : 'disabled'}>
+              <span class="material-symbols-outlined" aria-hidden="true">content_paste</span>
+              <span>貼上參數</span>
+            </button>
+          </div>
+        </div>
+        <div class="control-group">
+          <span class="section-label">已儲存的配方 (${state.customPresets.length})</span>
+          ${state.customPresets.length === 0 ? `<p class="helper-text">調好喜歡的光影與濾鏡後，點擊上方「儲存」即可重複套用或用於批次處理。</p>` : `
+            <div class="overlay-list">
+              ${state.customPresets.map((pr) => `
+                <div class="list-item">
+                  <span class="list-item-text">${pr.name}</span>
+                  <span class="preset-item-actions">
+                    <button type="button" class="btn btn-secondary btn-xs" data-apply-preset="${pr.id}">套用</button>
+                    <button type="button" class="btn btn-tertiary btn-xs" data-delete-preset="${pr.id}">刪除</button>
+                  </span>
+                </div>
+              `).join('')}
+            </div>
+          `}
+          <div class="chip-grid">
+            <button type="button" class="chip-btn" id="export-presets-json-btn" ${state.customPresets.length === 0 ? 'disabled' : ''}>
+              <span class="material-symbols-outlined" aria-hidden="true">download</span>
+              <span>匯出 JSON</span>
+            </button>
+            <label class="chip-btn" for="import-presets-json-input" style="cursor:pointer;">
+              <span class="material-symbols-outlined" aria-hidden="true">upload</span>
+              <span>匯入 JSON</span>
+            </label>
+            <input id="import-presets-json-input" type="file" accept=".json" hidden>
+          </div>
         </div>
       ` : `
         <div class="control-group">
@@ -1797,6 +2257,17 @@ function renderInspector() {
         </div>
       </div>
       <div class="control-group">
+        <span class="section-label">水平線微調拉直</span>
+        <label class="slider-field">
+          <div class="slider-head">
+            <span>傾斜角度（自動裁邊防黑角）</span>
+            <span class="mono-text accent-text" id="straighten-val">${Number(p.crop.straighten || 0).toFixed(1)}°</span>
+          </div>
+          <input id="straighten-input" type="range" min="-45" max="45" step="0.5" value="${p.crop.straighten || 0}">
+        </label>
+        ${Math.abs(p.crop.straighten || 0) > 0.05 ? `<button type="button" class="btn btn-secondary btn-xs" id="straighten-reset-btn">水平歸零</button>` : ''}
+      </div>
+      <div class="control-group">
         <span class="section-label">旋轉與翻轉</span>
         <div class="chip-grid chip-grid-3">
           <button type="button" class="chip-btn" id="rotate-left-btn">
@@ -1816,13 +2287,63 @@ function renderInspector() {
     `;
   } else if (state.activeTool === 'overlay') {
     const colors = ['#FFFFFF', '#3E3023', '#8C4E3F', '#E63946', '#F4A261', '#2563EB'];
+    const selected = p.overlay.items.find((it) => it.id === state.selectedOverlayId);
     body.innerHTML = `
+      ${selected ? `
+        <div class="control-group">
+          <div class="selected-overlay-card">
+            <div class="slider-head">
+              <span class="section-label">已選取：${selected.type === 'image-sticker' ? selected.name : selected.text}</span>
+              <button type="button" class="btn btn-tertiary btn-xs" id="dup-overlay-btn">複製</button>
+            </div>
+            <label class="slider-field">
+              <div class="slider-head">
+                <span>大小</span>
+                <span class="mono-text accent-text" id="sel-ov-size-val">${Math.round(selected.size)}px</span>
+              </div>
+              <input id="sel-ov-size-input" type="range" min="20" max="420" value="${Math.round(selected.size)}">
+            </label>
+            <label class="slider-field">
+              <div class="slider-head">
+                <span>旋轉角度</span>
+                <span class="mono-text accent-text" id="sel-ov-rot-val">${Math.round(selected.rotation || 0)}°</span>
+              </div>
+              <input id="sel-ov-rot-input" type="range" min="-180" max="180" value="${Math.round(selected.rotation || 0)}">
+            </label>
+            <label class="slider-field">
+              <div class="slider-head">
+                <span>不透明度</span>
+                <span class="mono-text accent-text" id="sel-ov-op-val">${Math.round((selected.opacity ?? 1) * 100)}%</span>
+              </div>
+              <input id="sel-ov-op-input" type="range" min="10" max="100" value="${Math.round((selected.opacity ?? 1) * 100)}">
+            </label>
+          </div>
+        </div>
+      ` : ''}
       <div class="control-group">
         <span class="section-label">新增文字</span>
         <label class="field">
           <span>文字內容</span>
           <input id="overlay-text-input" type="text" value="${state.overlayDraftText}" placeholder="輸入要加上的文字">
         </label>
+        <div class="filter-cat-bar" role="group" aria-label="文字樣式">
+          ${[
+            { id: 'plain', name: '無底陰影' },
+            { id: 'pill', name: '膠囊底框' },
+            { id: 'outline', name: '描邊外框' }
+          ].map((s) => `
+            <button type="button" class="filter-cat-pill ${state.overlayDraftStyle === s.id ? 'active' : ''}" data-text-style="${s.id}">${s.name}</button>
+          `).join('')}
+        </div>
+        <div class="filter-cat-bar" role="group" aria-label="文字字型">
+          ${[
+            { id: 'sans', name: '黑體' },
+            { id: 'serif', name: '明體' },
+            { id: 'mono', name: '等寬' }
+          ].map((f) => `
+            <button type="button" class="filter-cat-pill ${state.overlayDraftFont === f.id ? 'active' : ''}" data-text-font="${f.id}">${f.name}</button>
+          `).join('')}
+        </div>
         <label class="slider-field">
           <div class="slider-head">
             <span>文字大小</span>
@@ -1863,10 +2384,10 @@ function renderInspector() {
       </div>
       <div class="control-group">
         <span class="section-label">已加入圖層 (${p.overlay.items.length})</span>
-        <p class="helper-text">直接在畫布上拖曳文字或貼紙即可移動位置。</p>
+        <p class="helper-text">點選圖層可直接在畫布拖曳、縮放（右下圓點）與旋轉（上方圓點），靠近中央會自動磁吸。</p>
         <div class="overlay-list">
           ${p.overlay.items.map((it) => `
-            <div class="list-item">
+            <div class="list-item" data-select-overlay="${it.id}" style="cursor:pointer;${it.id === state.selectedOverlayId ? 'border-color:var(--primary);' : ''}">
               <span class="list-item-text">
                 ${it.type === 'image-sticker'
                   ? `<img class="list-item-thumb" src="${it.src}" alt=""><span>${it.name}</span>`
@@ -1925,7 +2446,38 @@ function renderInspector() {
     `;
   } else if (state.activeTool === 'social') {
     const bgs = ['#FFF8F5', '#FFFFFF', '#F3F2F0', '#18191E', '#FFEADB'];
+    const frameStyles = [
+      { id: 'none', name: '無相框' },
+      { id: 'leica', name: '徠卡白邊' },
+      { id: 'fuji', name: '富士底片' },
+      { id: 'polaroid', name: '拍立得' },
+      { id: 'cinema-dark', name: '暗夜膠片' }
+    ];
     body.innerHTML = `
+      <div class="control-group">
+        <span class="section-label">攝影白邊相框（EXIF）</span>
+        <div class="exif-chip">
+          <span class="material-symbols-outlined ${state.exif ? 'accent-icon' : 'muted-icon'}" aria-hidden="true">photo_camera</span>
+          <span>${state.exif ? `已讀取：${state.exif.cameraLine || 'EXIF'} ${state.exif.metaLine ? `· ${state.exif.metaLine}` : ''}` : '無 EXIF 資訊（可手動輸入參數）'}</span>
+        </div>
+        <div class="chip-grid chip-grid-3">
+          ${frameStyles.map((fs) => `
+            <button type="button" class="chip-btn ${(p.social.frameStyle || 'none') === fs.id ? 'active' : ''}" data-frame-style="${fs.id}">
+              <span>${fs.name}</span>
+            </button>
+          `).join('')}
+        </div>
+        ${(p.social.frameStyle && p.social.frameStyle !== 'none') ? `
+          <label class="field">
+            <span>機身 / 標題</span>
+            <input id="frame-camera-input" type="text" value="${p.social.frameCamera || ''}" placeholder="${state.exif?.cameraLine || 'LUMINA STUDIO'}">
+          </label>
+          <label class="field">
+            <span>拍攝參數</span>
+            <input id="frame-meta-input" type="text" value="${p.social.frameMeta || ''}" placeholder="${state.exif?.metaLine || '35mm  f/1.8  1/250s  ISO 200'}">
+          </label>
+        ` : ''}
+      </div>
       <div class="control-group">
         <span class="section-label">社群尺寸範本</span>
         <div class="chip-grid">
@@ -1943,7 +2495,7 @@ function renderInspector() {
             <button type="button" class="color-dot ${p.social.bgColor === c ? 'active' : ''}" data-social-bg="${c}" style="background:${c}" aria-label="背景色 ${c}"></button>
           `).join('')}
         </div>
-        <p class="helper-text">切換範本後會自動置中留白，匯出時即為標準社群比例。</p>
+        <p class="helper-text">切換範本後會自動置中留白，匯出時即為標準社群比例與相框。</p>
       </div>
     `;
   } else if (state.activeTool === 'batch') {
@@ -1962,6 +2514,16 @@ function renderInspector() {
         </div>
       </div>
       <div class="control-group">
+        <label class="field">
+          <span>套用調色配方</span>
+          <select id="batch-preset-select">
+            <option value="none" ${state.batchPresetId === 'none' ? 'selected' : ''}>不套用調色（僅壓縮／浮水印）</option>
+            <option value="current" ${state.batchPresetId === 'current' ? 'selected' : ''}>套用目前畫布的調色與濾鏡</option>
+            ${state.customPresets.map((pr) => `
+              <option value="${pr.id}" ${state.batchPresetId === pr.id ? 'selected' : ''}>配方：${pr.name}</option>
+            `).join('')}
+          </select>
+        </label>
         <label class="field">
           <span>輸出格式</span>
           <select id="batch-format">
@@ -1991,6 +2553,12 @@ function renderInspector() {
   }
 
   bindInspectorEvents();
+  if (state.activeTool === 'adjust') {
+    const histEl = document.getElementById('live-histogram');
+    if (histEl && dom['editor-canvas']) {
+      drawHistogramCanvas(histEl, dom['editor-canvas']);
+    }
+  }
 }
 
 function setParamByPath(path, val) {
@@ -2015,6 +2583,9 @@ function bindInspectorEvents() {
       const v = Number(input.value);
       setParamByPath(key, v);
       if (valEl) valEl.textContent = `${v}${unit}`;
+      if (key === 'beauty.bokeh' && v > 0 && !state.personMaskCanvas && !state.bgSegmenting) {
+        ensurePersonMask();
+      }
       renderCanvas();
     });
     input.addEventListener('change', () => pushHistory());
@@ -2076,6 +2647,31 @@ function bindInspectorEvents() {
       renderInspector();
     });
   });
+  const detectPersonBtn = body.querySelector('#detect-person-btn');
+  if (detectPersonBtn) {
+    detectPersonBtn.addEventListener('click', () => ensurePersonMask(true));
+  }
+  body.querySelectorAll('[data-cutout-mode]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.params.beauty.cutoutMode = btn.dataset.cutoutMode;
+      if (btn.dataset.cutoutMode !== 'original' && !state.personMaskCanvas && !state.bgSegmenting) {
+        ensurePersonMask();
+      }
+      pushHistory();
+      renderInspector();
+      renderCanvas();
+    });
+  });
+  const cutoutColorIn = body.querySelector('#cutout-color-input');
+  if (cutoutColorIn) {
+    cutoutColorIn.addEventListener('input', () => {
+      state.params.beauty.cutoutColor = cutoutColorIn.value;
+      state.params.beauty.cutoutMode = 'custom';
+      if (!state.personMaskCanvas && !state.bgSegmenting) ensurePersonMask();
+      renderCanvas();
+    });
+    cutoutColorIn.addEventListener('change', () => pushHistory());
+  }
   const landmarksCard = body.querySelector('#landmarks-toggle-card');
   if (landmarksCard && state.detectedFaces.length > 0) {
     landmarksCard.addEventListener('click', (e) => {
@@ -2188,6 +2784,168 @@ function bindInspectorEvents() {
       if (histEl) drawHistogramCanvas(histEl, dom['editor-canvas']);
     });
   });
+
+  // Tone Curve Editor & 3-Way Color Grading
+  bindToneCurveEditor(body);
+  body.querySelectorAll('[data-curve-ch]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.curveChannel = btn.dataset.curveCh;
+      renderInspector();
+    });
+  });
+  body.querySelectorAll('[data-curve-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const pr = CURVE_PRESETS[btn.dataset.curvePreset];
+      if (!pr) return;
+      state.params.adjust.curves = {
+        rgb: pr.rgb.map((pt) => [...pt]),
+        r: pr.r.map((pt) => [...pt]),
+        g: pr.g.map((pt) => [...pt]),
+        b: pr.b.map((pt) => [...pt])
+      };
+      pushHistory();
+      renderInspector();
+      renderCanvas();
+      showToast(`已套用曲線「${pr.name}」`);
+    });
+  });
+  ['shadow', 'mid', 'high'].forEach((zone) => {
+    const hueEl = body.querySelector(`[data-grade-hue="${zone}"]`);
+    const satEl = body.querySelector(`[data-grade-sat="${zone}"]`);
+    const swatchEl = body.querySelector(`#grade-swatch-${zone}`);
+    const valEl = body.querySelector(`#grade-sat-val-${zone}`);
+    const gr = state.params.adjust.grade || createDefaultGrade();
+    state.params.adjust.grade = gr;
+    const hueKey = `${zone}Hue`;
+    const satKey = `${zone}Sat`;
+    const updateSwatch = () => {
+      if (swatchEl) swatchEl.style.background = `hsl(${gr[hueKey]}, ${Math.max(20, gr[satKey])}%, 58%)`;
+      if (valEl) valEl.textContent = `${gr[satKey]}%`;
+    };
+    if (hueEl) {
+      hueEl.addEventListener('input', () => {
+        gr[hueKey] = Number(hueEl.value);
+        updateSwatch();
+        renderCanvas();
+      });
+      hueEl.addEventListener('change', () => pushHistory());
+    }
+    if (satEl) {
+      satEl.addEventListener('input', () => {
+        gr[satKey] = Number(satEl.value);
+        updateSwatch();
+        renderCanvas();
+      });
+      satEl.addEventListener('change', () => pushHistory());
+    }
+  });
+
+  // Custom Presets (Save / Apply / Delete / Copy / Paste / Export JSON / Import JSON)
+  const savePresetBtn = body.querySelector('#save-preset-btn');
+  if (savePresetBtn) {
+    savePresetBtn.addEventListener('click', () => {
+      const nameIn = body.querySelector('#preset-name-input');
+      const name = (nameIn?.value || '').trim() || `我的配方 ${state.customPresets.length + 1}`;
+      saveCustomPreset(name, {
+        adjust: state.params.adjust,
+        filter: state.params.filter
+      });
+      state.customPresets = loadCustomPresets();
+      renderInspector();
+      showToast(`已儲存配方「${name}」`);
+    });
+  }
+  const copyRecipeBtn = body.querySelector('#copy-recipe-btn');
+  if (copyRecipeBtn) {
+    copyRecipeBtn.addEventListener('click', () => {
+      state.copiedRecipe = {
+        adjust: cloneParams(state.params.adjust),
+        filter: cloneParams(state.params.filter)
+      };
+      renderInspector();
+      showToast('已複製目前調色與濾鏡參數');
+    });
+  }
+  const pasteRecipeBtn = body.querySelector('#paste-recipe-btn');
+  if (pasteRecipeBtn) {
+    pasteRecipeBtn.addEventListener('click', () => {
+      if (!state.copiedRecipe) return;
+      state.params.adjust = cloneParams(state.copiedRecipe.adjust);
+      state.params.filter = cloneParams(state.copiedRecipe.filter);
+      pushHistory();
+      renderInspector();
+      renderCanvas();
+      showToast('已貼上調色參數');
+    });
+  }
+  body.querySelectorAll('[data-apply-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const pr = state.customPresets.find((x) => x.id === btn.dataset.applyPreset);
+      if (!pr) return;
+      const defAdj = DEFAULT_PARAMS().adjust;
+      state.params.adjust = {
+        ...defAdj,
+        ...cloneParams(pr.adjust),
+        curves: pr.adjust?.curves ? cloneParams(pr.adjust.curves) : defAdj.curves,
+        grade: pr.adjust?.grade ? cloneParams(pr.adjust.grade) : defAdj.grade
+      };
+      state.params.filter = { ...DEFAULT_PARAMS().filter, ...cloneParams(pr.filter || {}) };
+      pushHistory();
+      renderInspector();
+      renderCanvas();
+      showToast(`已套用配方「${pr.name}」`);
+    });
+  });
+  body.querySelectorAll('[data-delete-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.customPresets = deleteCustomPreset(btn.dataset.deletePreset);
+      if (state.batchPresetId === btn.dataset.deletePreset) state.batchPresetId = 'none';
+      renderInspector();
+      showToast('已刪除配方');
+    });
+  });
+  const exportPresetsBtn = body.querySelector('#export-presets-json-btn');
+  if (exportPresetsBtn) {
+    exportPresetsBtn.addEventListener('click', () => {
+      const blob = new Blob([JSON.stringify(state.customPresets, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'lumina-presets.json';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast('已匯出配方檔 lumina-presets.json');
+    });
+  }
+  const importPresetsIn = body.querySelector('#import-presets-json-input');
+  if (importPresetsIn) {
+    importPresetsIn.addEventListener('change', (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const parsed = JSON.parse(String(reader.result || '[]'));
+          if (!Array.isArray(parsed)) throw new Error('格式錯誤');
+          let count = 0;
+          parsed.forEach((item) => {
+            if (item && item.adjust) {
+              saveCustomPreset(item.name || '匯入配方', item);
+              count += 1;
+            }
+          });
+          state.customPresets = loadCustomPresets();
+          renderInspector();
+          showToast(`已匯入 ${count} 組配方`);
+        } catch {
+          showToast('無法解析配方 JSON 檔案');
+        }
+      };
+      reader.readAsText(file);
+    });
+  }
   body.querySelectorAll('[data-hsl-idx]').forEach((dot) => {
     dot.addEventListener('click', () => {
       state.activeHslIndex = Number(dot.dataset.hslIdx);
@@ -2242,6 +3000,29 @@ function bindInspectorEvents() {
       renderCanvas();
     });
   });
+  const straightenIn = body.querySelector('#straighten-input');
+  if (straightenIn) {
+    const valEl = body.querySelector('#straighten-val');
+    straightenIn.addEventListener('input', () => {
+      const v = Number(straightenIn.value);
+      state.params.crop.straighten = v;
+      if (valEl) valEl.textContent = `${v.toFixed(1)}°`;
+      renderCanvas();
+    });
+    straightenIn.addEventListener('change', () => {
+      pushHistory();
+      renderInspector();
+    });
+  }
+  const straightenReset = body.querySelector('#straighten-reset-btn');
+  if (straightenReset) {
+    straightenReset.addEventListener('click', () => {
+      state.params.crop.straighten = 0;
+      pushHistory();
+      renderInspector();
+      renderCanvas();
+    });
+  }
   const rotL = body.querySelector('#rotate-left-btn');
   if (rotL) {
     rotL.addEventListener('click', () => {
@@ -2269,6 +3050,80 @@ function bindInspectorEvents() {
   }
 
   // Overlay controls
+  const selItem = state.params.overlay.items.find((it) => it.id === state.selectedOverlayId);
+  const selSizeIn = body.querySelector('#sel-ov-size-input');
+  if (selSizeIn && selItem) {
+    selSizeIn.addEventListener('input', () => {
+      selItem.size = Number(selSizeIn.value);
+      body.querySelector('#sel-ov-size-val').textContent = `${Math.round(selItem.size)}px`;
+      renderCanvas();
+    });
+    selSizeIn.addEventListener('change', () => pushHistory());
+  }
+  const selRotIn = body.querySelector('#sel-ov-rot-input');
+  if (selRotIn && selItem) {
+    selRotIn.addEventListener('input', () => {
+      selItem.rotation = Number(selRotIn.value);
+      body.querySelector('#sel-ov-rot-val').textContent = `${Math.round(selItem.rotation)}°`;
+      renderCanvas();
+    });
+    selRotIn.addEventListener('change', () => pushHistory());
+  }
+  const selOpIn = body.querySelector('#sel-ov-op-input');
+  if (selOpIn && selItem) {
+    selOpIn.addEventListener('input', () => {
+      selItem.opacity = Number(selOpIn.value) / 100;
+      body.querySelector('#sel-ov-op-val').textContent = `${selOpIn.value}%`;
+      renderCanvas();
+    });
+    selOpIn.addEventListener('change', () => pushHistory());
+  }
+  const dupBtn = body.querySelector('#dup-overlay-btn');
+  if (dupBtn && selItem) {
+    dupBtn.addEventListener('click', () => {
+      const copy = {
+        ...cloneParams(selItem),
+        id: `ov-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
+        x: Math.min(0.92, selItem.x + 0.05),
+        y: Math.min(0.92, selItem.y + 0.05)
+      };
+      state.params.overlay.items.push(copy);
+      state.selectedOverlayId = copy.id;
+      pushHistory();
+      renderInspector();
+      renderCanvas();
+    });
+  }
+  body.querySelectorAll('[data-text-style]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.overlayDraftStyle = btn.dataset.textStyle;
+      if (selItem && selItem.type === 'text') {
+        selItem.style = state.overlayDraftStyle;
+        pushHistory();
+        renderCanvas();
+      }
+      renderInspector();
+    });
+  });
+  body.querySelectorAll('[data-text-font]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.overlayDraftFont = btn.dataset.textFont;
+      if (selItem && selItem.type === 'text') {
+        selItem.font = state.overlayDraftFont;
+        pushHistory();
+        renderCanvas();
+      }
+      renderInspector();
+    });
+  });
+  body.querySelectorAll('[data-select-overlay]').forEach((row) => {
+    row.addEventListener('click', (e) => {
+      if (e.target.closest('[data-remove-overlay]')) return;
+      state.selectedOverlayId = row.dataset.selectOverlay;
+      renderInspector();
+      renderCanvas();
+    });
+  });
   const textIn = body.querySelector('#overlay-text-input');
   if (textIn) textIn.addEventListener('input', () => { state.overlayDraftText = textIn.value; });
   const sizeIn = body.querySelector('#overlay-size-input');
@@ -2281,6 +3136,11 @@ function bindInspectorEvents() {
   body.querySelectorAll('[data-overlay-color]').forEach((dot) => {
     dot.addEventListener('click', () => {
       state.selectedColor = dot.dataset.overlayColor;
+      if (selItem && selItem.type === 'text') {
+        selItem.color = state.selectedColor;
+        pushHistory();
+        renderCanvas();
+      }
       renderInspector();
     });
   });
@@ -2292,15 +3152,21 @@ function bindInspectorEvents() {
         showToast('請先輸入文字內容');
         return;
       }
+      const id = `ov-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`;
       state.params.overlay.items.push({
-        id: `ov-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
+        id,
         type: 'text',
         text: txt,
         size: state.overlayDraftSize,
         color: state.selectedColor,
+        style: state.overlayDraftStyle,
+        font: state.overlayDraftFont,
+        rotation: 0,
+        opacity: 1,
         x: 0.5,
         y: 0.78
       });
+      state.selectedOverlayId = id;
       pushHistory();
       renderInspector();
       renderCanvas();
@@ -2324,15 +3190,19 @@ function bindInspectorEvents() {
       const sticker = IMAGE_STICKERS.find((s) => s.id === btn.dataset.stickerId);
       if (!sticker) return;
       getStickerImage(sticker.src);
+      const id = `ov-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`;
       state.params.overlay.items.push({
-        id: `ov-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
+        id,
         type: 'image-sticker',
         src: sticker.src,
         name: sticker.name,
         size: state.stickerDraftSize,
+        rotation: 0,
+        opacity: 1,
         x: 0.5,
         y: 0.25
       });
+      state.selectedOverlayId = id;
       pushHistory();
       renderInspector();
       renderCanvas();
@@ -2342,6 +3212,7 @@ function bindInspectorEvents() {
     btn.addEventListener('click', () => {
       const id = btn.dataset.removeOverlay;
       state.params.overlay.items = state.params.overlay.items.filter((i) => i.id !== id);
+      if (state.selectedOverlayId === id) state.selectedOverlayId = null;
       pushHistory();
       renderInspector();
       renderCanvas();
@@ -2413,7 +3284,31 @@ function bindInspectorEvents() {
     });
   }
 
-  // Social presets
+  // Social presets & EXIF frame
+  body.querySelectorAll('[data-frame-style]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.params.social.frameStyle = btn.dataset.frameStyle;
+      pushHistory();
+      renderInspector();
+      renderCanvas();
+    });
+  });
+  const frameCamIn = body.querySelector('#frame-camera-input');
+  if (frameCamIn) {
+    frameCamIn.addEventListener('input', () => {
+      state.params.social.frameCamera = frameCamIn.value;
+      renderCanvas();
+    });
+    frameCamIn.addEventListener('change', () => pushHistory());
+  }
+  const frameMetaIn = body.querySelector('#frame-meta-input');
+  if (frameMetaIn) {
+    frameMetaIn.addEventListener('input', () => {
+      state.params.social.frameMeta = frameMetaIn.value;
+      renderCanvas();
+    });
+    frameMetaIn.addEventListener('change', () => pushHistory());
+  }
   body.querySelectorAll('[data-social-preset]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.params.social.preset = btn.dataset.socialPreset;
@@ -2439,6 +3334,12 @@ function bindInspectorEvents() {
       renderInspector();
     });
   }
+  const bPreset = body.querySelector('#batch-preset-select');
+  if (bPreset) {
+    bPreset.addEventListener('change', () => {
+      state.batchPresetId = bPreset.value;
+    });
+  }
   const bFmt = body.querySelector('#batch-format');
   if (bFmt) bFmt.addEventListener('change', () => { state.batchOptions.format = bFmt.value; });
   const bQual = body.querySelector('#batch-quality');
@@ -2456,6 +3357,181 @@ function bindInspectorEvents() {
   if (runBatchBtn) runBatchBtn.addEventListener('click', runBatchProcessing);
 }
 
+async function ensurePersonMask(force = false) {
+  if (state.bgSegmenting || !state.sourceCanvas) return;
+  if (state.personMaskCanvas && !force) return;
+  state.bgSegmenting = true;
+  if (state.activeTool === 'beauty') renderInspector();
+  try {
+    const mask = await segmentPerson(state.sourceCanvas, state.detectedFaces);
+    if (mask) {
+      state.personMaskCanvas = mask;
+      showToast('已建立人物輪廓遮罩');
+    } else {
+      showToast('未能偵測到清晰人物輪廓');
+    }
+  } catch {
+    showToast('人物分割模型載入失敗，請確認網路連線');
+  } finally {
+    state.bgSegmenting = false;
+    if (state.activeTool === 'beauty') renderInspector();
+    renderCanvas();
+  }
+}
+
+function bindToneCurveEditor(body) {
+  const curveCanvas = body.querySelector('#tone-curve-canvas');
+  if (!curveCanvas) return;
+  const ctx = curveCanvas.getContext('2d');
+  const ch = state.curveChannel || 'rgb';
+  const chColors = { rgb: '#F6EDE4', r: '#F26B6B', g: '#63D487', b: '#6CA6F8' };
+  const pad = 12;
+  const cw = curveCanvas.width - pad * 2;
+  const chH = curveCanvas.height - pad * 2;
+
+  const ensureCurves = () => {
+    if (!state.params.adjust.curves) state.params.adjust.curves = createDefaultCurves();
+    if (!Array.isArray(state.params.adjust.curves[ch]) || state.params.adjust.curves[ch].length < 2) {
+      state.params.adjust.curves[ch] = [[0, 0], [1, 1]];
+    }
+    return state.params.adjust.curves[ch];
+  };
+
+  const toCanvas = (pt) => [pad + pt[0] * cw, pad + (1 - pt[1]) * chH];
+  const fromCanvas = (cx, cy) => [
+    Math.max(0, Math.min(1, (cx - pad) / cw)),
+    Math.max(0, Math.min(1, 1 - (cy - pad) / chH))
+  ];
+
+  const drawCurve = () => {
+    const pts = ensureCurves();
+    const samples = sampleMonotoneCurve(pts, 256);
+    ctx.clearRect(0, 0, curveCanvas.width, curveCanvas.height);
+    ctx.fillStyle = '#1B1816';
+    ctx.fillRect(0, 0, curveCanvas.width, curveCanvas.height);
+
+    // Subtle 4x4 grid
+    ctx.strokeStyle = 'rgba(255,248,240,0.10)';
+    ctx.lineWidth = 1;
+    for (let i = 0; i <= 4; i += 1) {
+      const gx = pad + (cw * i) / 4;
+      const gy = pad + (chH * i) / 4;
+      ctx.beginPath(); ctx.moveTo(gx, pad); ctx.lineTo(gx, pad + chH); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(pad, gy); ctx.lineTo(pad + cw, gy); ctx.stroke();
+    }
+
+    // Diagonal baseline
+    ctx.strokeStyle = 'rgba(255,248,240,0.22)';
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    ctx.moveTo(pad, pad + chH);
+    ctx.lineTo(pad + cw, pad);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Active spline
+    ctx.strokeStyle = chColors[ch] || '#F6EDE4';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    for (let i = 0; i < 256; i += 1) {
+      const x = pad + (i / 255) * cw;
+      const y = pad + (1 - samples[i] / 255) * chH;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+
+    // Control points
+    pts.forEach((p, idx) => {
+      const [px, py] = toCanvas(p);
+      ctx.fillStyle = (idx === 0 || idx === pts.length - 1) ? '#FFFFFF' : (chColors[ch] || '#FFFFFF');
+      ctx.strokeStyle = '#1B1816';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(px, py, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    });
+  };
+
+  drawCurve();
+
+  let dragIdx = -1;
+  const getLocal = (e) => {
+    const r = curveCanvas.getBoundingClientRect();
+    return [((e.clientX - r.left) / r.width) * curveCanvas.width, ((e.clientY - r.top) / r.height) * curveCanvas.height];
+  };
+
+  curveCanvas.addEventListener('pointerdown', (e) => {
+    const [cx, cy] = getLocal(e);
+    const pts = ensureCurves();
+    let hit = -1;
+    let best = 16;
+    pts.forEach((p, i) => {
+      const [px, py] = toCanvas(p);
+      const d = Math.hypot(px - cx, py - cy);
+      if (d < best) { best = d; hit = i; }
+    });
+    if (hit === -1 && pts.length < 10) {
+      const np = fromCanvas(cx, cy);
+      pts.push(np);
+      pts.sort((a, b) => a[0] - b[0]);
+      hit = pts.findIndex((p) => p === np);
+      drawCurve();
+      renderCanvas();
+    }
+    if (hit !== -1) {
+      dragIdx = hit;
+      curveCanvas.setPointerCapture(e.pointerId);
+    }
+  });
+
+  curveCanvas.addEventListener('pointermove', (e) => {
+    if (dragIdx === -1) return;
+    const [cx, cy] = getLocal(e);
+    const pts = ensureCurves();
+    const [nx, ny] = fromCanvas(cx, cy);
+    if (dragIdx === 0) {
+      pts[0][0] = 0;
+      pts[0][1] = ny;
+    } else if (dragIdx === pts.length - 1) {
+      pts[dragIdx][0] = 1;
+      pts[dragIdx][1] = ny;
+    } else {
+      const minX = pts[dragIdx - 1][0] + 0.03;
+      const maxX = pts[dragIdx + 1][0] - 0.03;
+      pts[dragIdx][0] = Math.max(minX, Math.min(maxX, nx));
+      pts[dragIdx][1] = ny;
+    }
+    drawCurve();
+    renderCanvas();
+  });
+
+  const endDrag = () => {
+    if (dragIdx !== -1) {
+      dragIdx = -1;
+      pushHistory();
+    }
+  };
+  curveCanvas.addEventListener('pointerup', endDrag);
+  curveCanvas.addEventListener('pointercancel', endDrag);
+
+  curveCanvas.addEventListener('dblclick', (e) => {
+    const [cx, cy] = getLocal(e);
+    const pts = ensureCurves();
+    for (let i = 1; i < pts.length - 1; i += 1) {
+      const [px, py] = toCanvas(pts[i]);
+      if (Math.hypot(px - cx, py - cy) < 16) {
+        pts.splice(i, 1);
+        drawCurve();
+        renderCanvas();
+        pushHistory();
+        break;
+      }
+    }
+  });
+}
+
 /* ============================================================
    Batch Compression & Watermark Download
    ============================================================ */
@@ -2463,6 +3539,14 @@ async function runBatchProcessing() {
   if (state.batchFiles.length === 0) return;
   const { format, quality, maxWidth, watermark } = state.batchOptions;
   const ext = format === 'image/png' ? 'png' : (format === 'image/webp' ? 'webp' : 'jpg');
+
+  let recipe = null;
+  if (state.batchPresetId === 'current') {
+    recipe = { adjust: cloneParams(state.params.adjust), filter: cloneParams(state.params.filter) };
+  } else if (state.batchPresetId !== 'none') {
+    recipe = state.customPresets.find((pr) => pr.id === state.batchPresetId) || null;
+  }
+
   showToast(`開始處理 ${state.batchFiles.length} 張圖片...`);
 
   for (let i = 0; i < state.batchFiles.length; i += 1) {
@@ -2478,11 +3562,40 @@ async function runBatchProcessing() {
             h = Math.round((h * maxWidth) / w);
             w = maxWidth;
           }
+          const srcC = document.createElement('canvas');
+          srcC.width = w;
+          srcC.height = h;
+          srcC.getContext('2d').drawImage(img, 0, 0, w, h);
+
           const c = document.createElement('canvas');
           c.width = w;
           c.height = h;
           const ctx = c.getContext('2d');
-          ctx.drawImage(img, 0, 0, w, h);
+
+          if (recipe) {
+            const curveLut = recipe.adjust?.curves && !isCurveIdentity(recipe.adjust.curves)
+              ? buildCurveLut256(recipe.adjust.curves)
+              : null;
+            const graded = renderColorPipelineWebGL(srcC, {
+              adjust: recipe.adjust || {},
+              lut: null,
+              curveLutData: curveLut
+            });
+            const base = graded || srcC;
+            ctx.drawImage(base, 0, 0, w, h);
+            const fPreset = FILTERS.find((f) => f.id === recipe.filter?.id);
+            if (fPreset && fPreset.id !== 'none' && fPreset.css) {
+              const fStr = (recipe.filter.intensity ?? 80) / 100;
+              ctx.save();
+              ctx.globalAlpha = fStr;
+              ctx.filter = fPreset.css;
+              ctx.drawImage(base, 0, 0, w, h);
+              ctx.restore();
+              applyFilterGradeOverlay(ctx, fPreset, fStr, { x: 0, y: 0, w, h });
+            }
+          } else {
+            ctx.drawImage(srcC, 0, 0, w, h);
+          }
 
           if (watermark.trim()) {
             const fontSize = Math.max(16, Math.round(w * 0.032));
@@ -2560,6 +3673,9 @@ function bindCanvasPointerEvents() {
     compareHandle.addEventListener('pointercancel', endHandle);
   }
 
+  const activePointers = new Map();
+  let lastPinchDist = null;
+
   const startPan = (e) => {
     state.isPanning = true;
     state.panStart = {
@@ -2574,6 +3690,16 @@ function bindCanvasPointerEvents() {
 
   // Pan by dragging anywhere inside the viewport (when zoomed, Space held, or middle-mouse)
   viewport.addEventListener('pointerdown', (e) => {
+    activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (activePointers.size === 2) {
+      const pts = Array.from(activePointers.values());
+      lastPinchDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      state.isPanning = false;
+      state.draggingOverlayId = null;
+      state.isPaintingMosaic = false;
+      return;
+    }
+
     const isMiddle = e.button === 1;
     if (isMiddle) {
       e.preventDefault();
@@ -2639,20 +3765,74 @@ function bindCanvasPointerEvents() {
     }
 
     if (state.activeTool === 'overlay' && state.params.overlay.items.length > 0) {
-      let closest = null;
-      let minDist = 0.14;
-      state.params.overlay.items.forEach((it) => {
-        const d = Math.hypot(it.x - pt.x, it.y - pt.y);
-        if (d < minDist) {
-          minDist = d;
-          closest = it;
+      const outW = canvas.width;
+      const outH = canvas.height;
+      const ctx = canvas.getContext('2d');
+      const px = pt.x * outW;
+      const py = pt.y * outH;
+      const hitPad = Math.max(22, Math.round(Math.min(outW, outH) * 0.032));
+
+      // First check active selection handles (rotate & scale)
+      const sel = state.params.overlay.items.find((it) => it.id === state.selectedOverlayId);
+      if (sel) {
+        const ox = sel.x * outW;
+        const oy = sel.y * outH;
+        const rad = ((sel.rotation || 0) * Math.PI) / 180;
+        const cos = Math.cos(-rad);
+        const sin = Math.sin(-rad);
+        const lx = (px - ox) * cos - (py - oy) * sin;
+        const ly = (px - ox) * sin + (py - oy) * cos;
+        const b = getOverlayBounds(sel, ctx);
+        const bw = b.halfW + 6;
+        const bh = b.halfH + 6;
+        const rotStem = Math.max(26, Math.round(Math.min(outW, outH) * 0.042));
+
+        if (Math.hypot(lx, ly - (-bh - rotStem)) <= hitPad) {
+          state.draggingOverlayId = sel.id;
+          state.overlayDragMode = 'rotate';
+          canvas.setPointerCapture(e.pointerId);
+          return;
         }
-      });
-      if (closest) {
-        state.draggingOverlayId = closest.id;
-        state.dragOffset = { x: closest.x - pt.x, y: closest.y - pt.y };
-        canvas.setPointerCapture(e.pointerId);
-        return;
+        if (Math.hypot(lx - bw, ly - bh) <= hitPad) {
+          state.draggingOverlayId = sel.id;
+          state.overlayDragMode = 'scale';
+          state.overlayDragStart = {
+            dist: Math.max(12, Math.hypot(px - ox, py - oy)),
+            size: sel.size
+          };
+          canvas.setPointerCapture(e.pointerId);
+          return;
+        }
+      }
+
+      // Hit-test overlay bodies from topmost to bottommost
+      for (let i = state.params.overlay.items.length - 1; i >= 0; i -= 1) {
+        const it = state.params.overlay.items[i];
+        const ox = it.x * outW;
+        const oy = it.y * outH;
+        const rad = ((it.rotation || 0) * Math.PI) / 180;
+        const cos = Math.cos(-rad);
+        const sin = Math.sin(-rad);
+        const lx = (px - ox) * cos - (py - oy) * sin;
+        const ly = (px - ox) * sin + (py - oy) * cos;
+        const b = getOverlayBounds(it, ctx);
+        if (Math.abs(lx) <= b.halfW + 16 && Math.abs(ly) <= b.halfH + 16) {
+          state.selectedOverlayId = it.id;
+          state.draggingOverlayId = it.id;
+          state.overlayDragMode = 'move';
+          state.dragOffset = { x: it.x - pt.x, y: it.y - pt.y };
+          canvas.setPointerCapture(e.pointerId);
+          renderInspector();
+          renderCanvas();
+          return;
+        }
+      }
+
+      // Clicked empty space: clear selection
+      if (state.selectedOverlayId) {
+        state.selectedOverlayId = null;
+        renderInspector();
+        renderCanvas();
       }
     }
 
@@ -2663,6 +3843,21 @@ function bindCanvasPointerEvents() {
   });
 
   viewport.addEventListener('pointermove', (e) => {
+    if (activePointers.has(e.pointerId)) {
+      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    }
+    if (activePointers.size === 2 && lastPinchDist) {
+      const pts = Array.from(activePointers.values());
+      const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      if (dist > 8) {
+        const scale = dist / lastPinchDist;
+        state.zoom = Math.max(0.4, Math.min(4, Number((state.zoom * scale).toFixed(2))));
+        lastPinchDist = dist;
+        applyViewportTransform();
+      }
+      return;
+    }
+
     if (state.isDraggingCompare) {
       updateCompareFromEvent(e);
       return;
@@ -2681,15 +3876,50 @@ function bindCanvasPointerEvents() {
       renderCanvas();
     } else if (state.draggingOverlayId) {
       const target = state.params.overlay.items.find((i) => i.id === state.draggingOverlayId);
-      if (target) {
-        target.x = Math.max(0.05, Math.min(0.95, pt.x + state.dragOffset.x));
-        target.y = Math.max(0.05, Math.min(0.95, pt.y + state.dragOffset.y));
-        renderCanvas();
+      if (!target) return;
+      const mode = state.overlayDragMode || 'move';
+      if (mode === 'rotate') {
+        const dx = (pt.x - target.x) * canvas.width;
+        const dy = (pt.y - target.y) * canvas.height;
+        target.rotation = Math.round((Math.atan2(dy, dx) * 180) / Math.PI + 90);
+        if (target.rotation > 180) target.rotation -= 360;
+        if (target.rotation < -180) target.rotation += 360;
+        // Snap gently near 0 / 90 / -90
+        if (Math.abs(target.rotation) <= 4) target.rotation = 0;
+        const rotVal = dom['inspector-body']?.querySelector('#sel-ov-rot-val');
+        const rotIn = dom['inspector-body']?.querySelector('#sel-ov-rot-input');
+        if (rotVal) rotVal.textContent = `${target.rotation}°`;
+        if (rotIn) rotIn.value = String(target.rotation);
+      } else if (mode === 'scale' && state.overlayDragStart) {
+        const dx = (pt.x - target.x) * canvas.width;
+        const dy = (pt.y - target.y) * canvas.height;
+        const dist = Math.max(12, Math.hypot(dx, dy));
+        target.size = Math.max(20, Math.min(420, Math.round(state.overlayDragStart.size * (dist / state.overlayDragStart.dist))));
+        const szVal = dom['inspector-body']?.querySelector('#sel-ov-size-val');
+        const szIn = dom['inspector-body']?.querySelector('#sel-ov-size-input');
+        if (szVal) szVal.textContent = `${target.size}px`;
+        if (szIn) szIn.value = String(target.size);
+      } else {
+        let nx = Math.max(0.05, Math.min(0.95, pt.x + state.dragOffset.x));
+        let ny = Math.max(0.05, Math.min(0.95, pt.y + state.dragOffset.y));
+        state.snapGuideX = Math.abs(nx - 0.5) < 0.018;
+        state.snapGuideY = Math.abs(ny - 0.5) < 0.018;
+        if (state.snapGuideX) nx = 0.5;
+        if (state.snapGuideY) ny = 0.5;
+        target.x = nx;
+        target.y = ny;
       }
+      renderCanvas();
     }
   });
 
-  const endPointer = () => {
+  const endPointer = (e) => {
+    if (e && activePointers.has(e.pointerId)) {
+      activePointers.delete(e.pointerId);
+    }
+    if (activePointers.size < 2) {
+      lastPinchDist = null;
+    }
     if (state.isDraggingCompare) {
       state.isDraggingCompare = false;
     }
@@ -2705,7 +3935,12 @@ function bindCanvasPointerEvents() {
     }
     if (state.draggingOverlayId) {
       state.draggingOverlayId = null;
+      state.overlayDragMode = null;
+      state.overlayDragStart = null;
+      state.snapGuideX = false;
+      state.snapGuideY = false;
       pushHistory();
+      renderCanvas();
     }
   };
   viewport.addEventListener('pointerup', endPointer);
@@ -2795,6 +4030,33 @@ function openExportModal() {
 
 function closeExportModal() {
   dom['export-modal'].hidden = true;
+}
+
+async function copyCanvasToClipboard() {
+  if (!navigator.clipboard || typeof ClipboardItem === 'undefined') {
+    showToast('此瀏覽器不支援直接複製圖片，請改用下載');
+    return;
+  }
+  const prevComparing = state.comparing;
+  state.comparing = false;
+  state.exporting = true;
+  renderCanvas();
+  dom['editor-canvas'].toBlob(async (blob) => {
+    state.exporting = false;
+    state.comparing = prevComparing;
+    renderCanvas();
+    if (!blob) {
+      showToast('複製失敗，請重試');
+      return;
+    }
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      closeExportModal();
+      showToast('已複製成品到剪貼簿，可直接 Ctrl+V 貼給朋友！');
+    } catch {
+      showToast('剪貼簿權限受限，請改用「立即下載」');
+    }
+  }, 'image/png');
 }
 
 function downloadCanvasImage() {
@@ -3024,6 +4286,7 @@ function bindGlobalEvents() {
   dom['export-btn'].addEventListener('click', openExportModal);
   dom['export-close-btn'].addEventListener('click', closeExportModal);
   dom['export-cancel-btn'].addEventListener('click', closeExportModal);
+  if (dom['export-copy-btn']) dom['export-copy-btn'].addEventListener('click', copyCanvasToClipboard);
   dom['export-confirm-btn'].addEventListener('click', downloadCanvasImage);
   dom['export-format'].addEventListener('change', () => {
     dom['export-quality-field'].hidden = dom['export-format'].value === 'image/png';
@@ -3035,6 +4298,85 @@ function bindGlobalEvents() {
     if (e.target === dom['export-modal']) closeExportModal();
   });
 
+  // Shortcuts modal
+  const openShortcuts = () => { if (dom['shortcuts-modal']) dom['shortcuts-modal'].hidden = false; };
+  const closeShortcuts = () => { if (dom['shortcuts-modal']) dom['shortcuts-modal'].hidden = true; };
+  if (dom['shortcuts-btn']) dom['shortcuts-btn'].addEventListener('click', openShortcuts);
+  if (dom['shortcuts-close-btn']) dom['shortcuts-close-btn'].addEventListener('click', closeShortcuts);
+  if (dom['shortcuts-ok-btn']) dom['shortcuts-ok-btn'].addEventListener('click', closeShortcuts);
+  if (dom['shortcuts-modal']) {
+    dom['shortcuts-modal'].addEventListener('click', (e) => {
+      if (e.target === dom['shortcuts-modal']) closeShortcuts();
+    });
+  }
+
+  // Draft restore banner
+  if (dom['draft-restore-btn']) {
+    dom['draft-restore-btn'].addEventListener('click', () => {
+      const draft = state.pendingDraft;
+      if (!draft) return;
+      dom['draft-banner'].hidden = true;
+      state.pendingDraft = null;
+      const applyRestored = () => {
+        state.params = mergeParamsWithDefaults(draft.params);
+        state.exif = draft.exif || null;
+        state.imageName = draft.imageName || state.imageName;
+        state.history = [];
+        state.historyIndex = -1;
+        pushHistory();
+        renderInspector();
+        renderCanvas();
+        showToast('已恢復上次未完成的草稿');
+      };
+      if (draft.sourceDataUrl) {
+        const img = new Image();
+        img.onload = () => {
+          const c = document.createElement('canvas');
+          c.width = img.naturalWidth;
+          c.height = img.naturalHeight;
+          c.getContext('2d').drawImage(img, 0, 0);
+          state.sourceCanvas = c;
+          state.sourceVersion += 1;
+          state.userImportedCount += 1;
+          state.detectedFaces = [];
+          state.personMaskCanvas = null;
+          state.faceCacheKey = '';
+          updateSmartDiagnosis(c);
+          applyRestored();
+        };
+        img.src = draft.sourceDataUrl;
+      } else {
+        applyRestored();
+      }
+    });
+  }
+  if (dom['draft-dismiss-btn']) {
+    dom['draft-dismiss-btn'].addEventListener('click', () => {
+      dom['draft-banner'].hidden = true;
+      state.pendingDraft = null;
+      clearDraftFromDB();
+    });
+  }
+
+  // Clipboard paste image (Ctrl+V)
+  window.addEventListener('paste', (e) => {
+    if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    for (let i = 0; i < items.length; i += 1) {
+      if (items[i].type && items[i].type.startsWith('image/')) {
+        const blob = items[i].getAsFile();
+        if (blob) {
+          e.preventDefault();
+          const named = new File([blob], `clipboard-${Date.now()}.png`, { type: blob.type });
+          loadImageFile(named);
+          showToast('已從剪貼簿貼上圖片');
+        }
+        break;
+      }
+    }
+  });
+
   // Keyboard shortcuts
   window.addEventListener('keydown', (e) => {
     if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT') return;
@@ -3042,6 +4384,14 @@ function bindGlobalEvents() {
       e.preventDefault();
       state.spaceHeld = true;
       applyViewportTransform();
+    } else if (e.key === '\\' && !state.peekingOriginal) {
+      state.peekingOriginal = true;
+      renderCanvas();
+    } else if (e.key === '?') {
+      openShortcuts();
+    } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'c') {
+      e.preventDefault();
+      copyCanvasToClipboard();
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
       e.preventDefault();
       undo();
@@ -3050,6 +4400,7 @@ function bindGlobalEvents() {
       redo();
     } else if (e.key === 'Escape') {
       closeExportModal();
+      closeShortcuts();
       dom['theme-popover'].hidden = true;
       if (dom['brand-popover']) {
         dom['brand-popover'].hidden = true;
@@ -3062,6 +4413,9 @@ function bindGlobalEvents() {
       state.spaceHeld = false;
       state.isPanning = false;
       applyViewportTransform();
+    } else if (e.key === '\\' && state.peekingOriginal) {
+      state.peekingOriginal = false;
+      renderCanvas();
     }
   });
 }
@@ -3115,6 +4469,18 @@ function init() {
   renderInspector();
   setupPWA();
   loadDemoPortrait();
+  // Check for auto-saved draft in IndexedDB
+  loadDraftFromDB().then((draft) => {
+    if (draft && draft.params && dom['draft-banner']) {
+      state.pendingDraft = draft;
+      const mins = Math.max(1, Math.round((Date.now() - (draft.savedAt || Date.now())) / 60000));
+      if (dom['draft-banner-text']) {
+        const label = mins < 60 ? `${mins} 分鐘前` : `${Math.round(mins / 60)} 小時前`;
+        dom['draft-banner-text'].textContent = `偵測到 ${label}的未完成草稿（${draft.imageName || '照片'}）· 點擊恢復`;
+      }
+      dom['draft-banner'].hidden = false;
+    }
+  }).catch(() => {});
 }
 
 init();

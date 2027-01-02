@@ -243,6 +243,16 @@ const COLOR_PIPELINE_FS = `
   uniform float u_hasHsl;
   uniform float u_lutSize;
   uniform float u_lutStrength;
+  uniform sampler2D u_curveTex;
+  uniform float u_hasCurve;
+  uniform vec3 u_gradeShadow;
+  uniform vec3 u_gradeMid;
+  uniform vec3 u_gradeHigh;
+  uniform float u_hasGrade;
+  uniform float u_bloom;
+  uniform float u_halation;
+  uniform float u_grain;
+  uniform vec2 u_res;
 
   float getLum(vec3 c) {
     return dot(c, vec3(0.299, 0.587, 0.114));
@@ -360,6 +370,16 @@ const COLOR_PIPELINE_FS = `
       c = clamp(c + d * (1.0 - 4.0 * d * d) * k + d * (k * 0.35), 0.0, 1.0);
     }
 
+    // 4.5. Tone Curve (Master .a + R/G/B .rgb LUT)
+    if (u_hasCurve > 0.5) {
+      float mR = texture2D(u_curveTex, vec2(clamp(c.r, 0.0, 1.0), 0.5)).a;
+      float mG = texture2D(u_curveTex, vec2(clamp(c.g, 0.0, 1.0), 0.5)).a;
+      float mB = texture2D(u_curveTex, vec2(clamp(c.b, 0.0, 1.0), 0.5)).a;
+      c.r = texture2D(u_curveTex, vec2(clamp(mR, 0.0, 1.0), 0.5)).r;
+      c.g = texture2D(u_curveTex, vec2(clamp(mG, 0.0, 1.0), 0.5)).g;
+      c.b = texture2D(u_curveTex, vec2(clamp(mB, 0.0, 1.0), 0.5)).b;
+    }
+
     // 5. Dehaze (atmospheric veil subtraction + gentle brightness compensation so image stays airy)
     if (abs(u_dehaze) > 0.001) {
       float dh = u_dehaze / 100.0;
@@ -437,10 +457,43 @@ const COLOR_PIPELINE_FS = `
       c = hsl2rgb(hsl);
     }
 
+    // 8.5. 3-Way Color Grading (Shadows / Midtones / Highlights)
+    if (u_hasGrade > 0.5) {
+      float gLum = getLum(c);
+      float wSh = 1.0 - smoothstep(0.08, 0.55, gLum);
+      float wHi = smoothstep(0.45, 0.92, gLum);
+      float wMid = max(0.0, 1.0 - abs(gLum - 0.5) * 2.0);
+      c = clamp(c + u_gradeShadow * wSh + u_gradeMid * wMid + u_gradeHigh * wHi, 0.0, 1.0);
+    }
+
     // 9. 3D LUT trilinear grading
     if (u_lutSize > 1.5 && u_lutStrength > 0.001) {
       vec3 lutColor = sampleLut3D(c, u_lutSize);
       c = mix(c, lutColor, clamp(u_lutStrength, 0.0, 1.0));
+    }
+
+    // 9.5. Pro-Mist Bloom & Film Halation
+    if (u_bloom > 0.001 || u_halation > 0.001) {
+      float bLum = getLum(localBlur);
+      float glowMask = smoothstep(0.56, 0.98, bLum);
+      if (u_bloom > 0.001) {
+        c = 1.0 - (1.0 - c) * (1.0 - clamp(localBlur * glowMask * u_bloom * 0.65, 0.0, 0.85));
+      }
+      if (u_halation > 0.001) {
+        float haloMask = smoothstep(0.64, 0.99, bLum);
+        c = clamp(c + vec3(1.0, 0.36, 0.14) * haloMask * u_halation * 0.42, 0.0, 1.0);
+      }
+    }
+
+    // 9.8. 35mm Organic Film Grain (midtone-weighted)
+    if (u_grain > 0.001) {
+      vec2 gCoord = floor(v_uv * u_res * 0.72);
+      float n1 = fract(sin(dot(gCoord, vec2(12.9898, 78.233))) * 43758.5453);
+      float n2 = fract(sin(dot(gCoord + 17.3, vec2(39.3468, 11.135))) * 24634.6345);
+      float grainVal = (n1 + n2 - 1.0);
+      float grLum = getLum(c);
+      float grWeight = 0.35 + 0.65 * sin(grLum * 3.14159);
+      c = clamp(c + grainVal * (u_grain * 0.095 * grWeight), 0.0, 1.0);
     }
 
     // 10. Elliptical Vignette
@@ -588,15 +641,18 @@ function getColorPipelineContext() {
   const quadBuf = setupQuad(gl, mainProg);
   const srcTex = createLinearTexture(gl);
   const lutTex = createLinearTexture(gl);
+  const curveTex = createLinearTexture(gl);
   const blurTexA = createLinearTexture(gl);
   const blurTexB = createLinearTexture(gl);
 
   const fboA = gl.createFramebuffer();
   const fboB = gl.createFramebuffer();
 
-  // Initialize 1x1 dummy LUT texture
+  // Initialize 1x1 dummy LUT & Curve textures
   gl.bindTexture(gl.TEXTURE_2D, lutTex);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 255]));
+  gl.bindTexture(gl.TEXTURE_2D, curveTex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([128, 128, 128, 128]));
 
   colorCtx = {
     canvas,
@@ -606,6 +662,7 @@ function getColorPipelineContext() {
     quadBuf,
     srcTex,
     lutTex,
+    curveTex,
     blurTexA,
     blurTexB,
     fboA,
@@ -619,6 +676,16 @@ function getColorPipelineContext() {
       tex: gl.getUniformLocation(mainProg, 'u_tex'),
       blurTex: gl.getUniformLocation(mainProg, 'u_blurTex'),
       lutTex: gl.getUniformLocation(mainProg, 'u_lutTex'),
+      curveTex: gl.getUniformLocation(mainProg, 'u_curveTex'),
+      hasCurve: gl.getUniformLocation(mainProg, 'u_hasCurve'),
+      gradeShadow: gl.getUniformLocation(mainProg, 'u_gradeShadow'),
+      gradeMid: gl.getUniformLocation(mainProg, 'u_gradeMid'),
+      gradeHigh: gl.getUniformLocation(mainProg, 'u_gradeHigh'),
+      hasGrade: gl.getUniformLocation(mainProg, 'u_hasGrade'),
+      bloom: gl.getUniformLocation(mainProg, 'u_bloom'),
+      halation: gl.getUniformLocation(mainProg, 'u_halation'),
+      grain: gl.getUniformLocation(mainProg, 'u_grain'),
+      res: gl.getUniformLocation(mainProg, 'u_res'),
       aspect: gl.getUniformLocation(mainProg, 'u_aspect'),
       exposure: gl.getUniformLocation(mainProg, 'u_exposure'),
       brightness: gl.getUniformLocation(mainProg, 'u_brightness'),
@@ -652,12 +719,25 @@ function bindQuadForProgram(gl, prog, quadBuf) {
  * Run the full WebGL tonal grading + HSL + 3D LUT + Vignette pipeline on `sourceCanvas`.
  * Returns the rendered WebGL canvas, or null if WebGL is unavailable.
  */
-export function renderColorPipelineWebGL(sourceCanvas, { adjust = {}, lut = null, lutStrength = 0 } = {}) {
+function hueSatToRgbOffset(hueDeg, satPct, strength = 0.16) {
+  const s = clamp01((Number(satPct) || 0) / 100);
+  if (s <= 0.001) return [0, 0, 0];
+  const h = (((Number(hueDeg) || 0) % 360) + 360) % 360;
+  const rad = (h * Math.PI) / 180;
+  // Balanced zero-mean RGB shift around hue circle
+  const r = Math.cos(rad);
+  const g = Math.cos(rad - (2 * Math.PI) / 3);
+  const b = Math.cos(rad + (2 * Math.PI) / 3);
+  const amp = s * strength;
+  return [r * amp, g * amp, b * amp];
+}
+
+export function renderColorPipelineWebGL(sourceCanvas, { adjust = {}, lut = null, lutStrength = 0, curveLutData = null } = {}) {
   if (!sourceCanvas || sourceCanvas.width === 0 || sourceCanvas.height === 0) return null;
   const ctx = getColorPipelineContext();
   if (!ctx) return null;
 
-  const { gl, canvas, blurProg, mainProg, quadBuf, srcTex, lutTex, blurTexA, blurTexB, fboA, fboB, uMain } = ctx;
+  const { gl, canvas, blurProg, mainProg, quadBuf, srcTex, lutTex, curveTex, blurTexA, blurTexB, fboA, fboB, uMain } = ctx;
   const w = sourceCanvas.width;
   const h = sourceCanvas.height;
 
@@ -690,7 +770,10 @@ export function renderColorPipelineWebGL(sourceCanvas, { adjust = {}, lut = null
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, blurTexB, 0);
   }
 
-  const needsLocalBlur = Math.abs(adjust.clarity || 0) > 0.01 || Math.abs(adjust.dehaze || 0) > 0.01;
+  const needsLocalBlur = Math.abs(adjust.clarity || 0) > 0.01
+    || Math.abs(adjust.dehaze || 0) > 0.01
+    || (adjust.bloom || 0) > 0.01
+    || (adjust.halation || 0) > 0.01;
   if (needsLocalBlur) {
     gl.useProgram(blurProg);
     bindQuadForProgram(gl, blurProg, quadBuf);
@@ -738,6 +821,21 @@ export function renderColorPipelineWebGL(sourceCanvas, { adjust = {}, lut = null
     }
   }
 
+  // Upload 256x1 RGBA curve LUT when active
+  const hasCurve = Boolean(curveLutData && curveLutData.length === 256 * 4);
+  if (hasCurve) {
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D, curveTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 256, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, curveLutData);
+  }
+
+  // 3-way color grading offsets
+  const gr = adjust.grade || {};
+  const gSh = hueSatToRgbOffset(gr.shadowHue, gr.shadowSat, 0.14);
+  const gMid = hueSatToRgbOffset(gr.midHue, gr.midSat, 0.12);
+  const gHi = hueSatToRgbOffset(gr.highHue, gr.highSat, 0.14);
+  const hasGrade = (gr.shadowSat || 0) > 0 || (gr.midSat || 0) > 0 || (gr.highSat || 0) > 0;
+
   // Main pass to default framebuffer
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   gl.viewport(0, 0, w, h);
@@ -756,6 +854,10 @@ export function renderColorPipelineWebGL(sourceCanvas, { adjust = {}, lut = null
   gl.bindTexture(gl.TEXTURE_2D, lutTex);
   gl.uniform1i(uMain.lutTex, 2);
 
+  gl.activeTexture(gl.TEXTURE3);
+  gl.bindTexture(gl.TEXTURE_2D, curveTex);
+  gl.uniform1i(uMain.curveTex, 3);
+
   gl.uniform1f(uMain.aspect, w / h);
   gl.uniform1f(uMain.exposure, adjust.exposure || 0);
   gl.uniform1f(uMain.brightness, adjust.brightness || 0);
@@ -773,6 +875,15 @@ export function renderColorPipelineWebGL(sourceCanvas, { adjust = {}, lut = null
   gl.uniform1f(uMain.hasHsl, hasHsl ? 1.0 : 0.0);
   gl.uniform1f(uMain.lutSize, lut && lut.size ? lut.size : 0.0);
   gl.uniform1f(uMain.lutStrength, lut && lut.size ? clamp01(lutStrength) : 0.0);
+  gl.uniform1f(uMain.hasCurve, hasCurve ? 1.0 : 0.0);
+  gl.uniform3f(uMain.gradeShadow, gSh[0], gSh[1], gSh[2]);
+  gl.uniform3f(uMain.gradeMid, gMid[0], gMid[1], gMid[2]);
+  gl.uniform3f(uMain.gradeHigh, gHi[0], gHi[1], gHi[2]);
+  gl.uniform1f(uMain.hasGrade, hasGrade ? 1.0 : 0.0);
+  gl.uniform1f(uMain.bloom, clamp01((adjust.bloom || 0) / 100));
+  gl.uniform1f(uMain.halation, clamp01((adjust.halation || 0) / 100));
+  gl.uniform1f(uMain.grain, clamp01((adjust.grain || 0) / 100));
+  gl.uniform2f(uMain.res, w, h);
 
   gl.drawArrays(gl.TRIANGLES, 0, 6);
   return canvas;

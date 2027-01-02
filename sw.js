@@ -1,4 +1,4 @@
-const CACHE_NAME = 'lumina-studio-v19';
+const CACHE_NAME = 'lumina-studio-v20';
 const ASSETS = [
   './',
   './index.html',
@@ -7,6 +7,7 @@ const ASSETS = [
   './webgl-engine.js',
   './smart-engine.js',
   './face-beauty.js',
+  './studio-pro.js',
   './assets/demo-portrait.jpg',
   './manifest.webmanifest',
   './icons/icon.svg'
