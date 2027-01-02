@@ -4201,10 +4201,71 @@ function bindGlobalEvents() {
     dom['inspector-toggle-btn'].setAttribute('aria-expanded', 'false');
   });
 
-  // Mobile sheet handle
-  dom['sheet-handle'].addEventListener('click', () => {
-    dom['inspector-panel'].classList.toggle('sheet-collapsed');
-  });
+  // Mobile sheet swipe/drag handle (no tap-to-toggle; swipe up/down on handle or title bar)
+  const panelEl = dom['inspector-panel'];
+  const headerEl = panelEl?.querySelector('.inspector-header');
+  const setSheetState = (next) => {
+    panelEl.classList.remove('sheet-collapsed', 'sheet-expanded');
+    if (next === 'collapsed') panelEl.classList.add('sheet-collapsed');
+    else if (next === 'expanded') panelEl.classList.add('sheet-expanded');
+  };
+  const getSheetState = () => {
+    if (panelEl.classList.contains('sheet-collapsed')) return 'collapsed';
+    if (panelEl.classList.contains('sheet-expanded')) return 'expanded';
+    return 'default';
+  };
+  const attachSheetDrag = (el) => {
+    if (!el || !panelEl) return;
+    let drag = null;
+    el.addEventListener('pointerdown', (e) => {
+      if (window.innerWidth > 900) return;
+      if (el === headerEl && e.target.closest('button')) return;
+      drag = {
+        pointerId: e.pointerId,
+        startY: e.clientY,
+        startH: panelEl.getBoundingClientRect().height,
+        startState: getSheetState(),
+        dy: 0
+      };
+      el.setPointerCapture(e.pointerId);
+    });
+    el.addEventListener('pointermove', (e) => {
+      if (!drag || e.pointerId !== drag.pointerId) return;
+      drag.dy = e.clientY - drag.startY;
+      if (Math.abs(drag.dy) <= 6) return;
+      panelEl.classList.add('sheet-dragging');
+      if (drag.startState === 'collapsed' && drag.dy < -8) {
+        panelEl.classList.remove('sheet-collapsed');
+      }
+      const maxH = Math.round(window.innerHeight * 0.6);
+      const nextH = Math.max(48, Math.min(maxH, drag.startH - drag.dy));
+      panelEl.style.maxHeight = `${nextH}px`;
+    });
+    const finishDrag = (e) => {
+      if (!drag || (e && e.pointerId !== drag.pointerId)) return;
+      const { dy, startState } = drag;
+      drag = null;
+      panelEl.classList.remove('sheet-dragging');
+      panelEl.style.maxHeight = '';
+      if (Math.abs(dy) < 24) {
+        setSheetState(startState);
+        return;
+      }
+      let next = startState;
+      if (dy >= 24) {
+        // Swiped down
+        next = (startState === 'expanded' && dy <= 140) ? 'default' : 'collapsed';
+      } else if (dy <= -24) {
+        // Swiped up
+        next = (startState === 'collapsed' && dy >= -140) ? 'default' : 'expanded';
+      }
+      setSheetState(next);
+    };
+    el.addEventListener('pointerup', finishDrag);
+    el.addEventListener('pointercancel', finishDrag);
+  };
+  attachSheetDrag(dom['sheet-handle']);
+  attachSheetDrag(headerEl);
 
   // Brand icon popover (App name & PWA install button)
   if (dom['brand-menu-btn'] && dom['brand-popover']) {
